@@ -230,37 +230,42 @@ fn connect_system() -> Option<UnixStream> {
     let stream = UnixStream::connect(system_bus_path()).ok()?;
     stream.set_read_timeout(Some(TIMEOUT)).ok()?;
     stream.set_write_timeout(Some(TIMEOUT)).ok()?;
+    Some(stream)
+}
 
-    // SASL EXTERNAL authentication with our uid, hex-encoded
+// SASL EXTERNAL with our uid (hex-encoded), followed by BEGIN. Sent in one go with the first
+// messages, without waiting for OK, as sd-bus does: saves a round trip.
+fn auth_preamble() -> Vec<u8> {
     let uid = unsafe { libc::getuid() }.to_string();
     let hex: String = uid.bytes().map(|b| format!("{b:02x}")).collect();
-    let mut w = &stream;
-    w.write_all(format!("\0AUTH EXTERNAL {hex}\r\n").as_bytes()).ok()?;
-    let mut line = String::new();
-    BufReader::new(&stream).take(512).read_line(&mut line).ok()?;
-    if !line.starts_with("OK ") {
-        return None;
-    }
-    w.write_all(b"BEGIN\r\n").ok()?;
-    Some(stream)
+    format!("\0AUTH EXTERNAL {hex}\r\nBEGIN\r\n").into_bytes()
 }
 
 // Read several properties of one object in a single round trip. Missing or undecodable
 // properties come back as None.
 pub fn get_properties(dest: &str, path: &str, iface: &str, names: &[&str]) -> Option<Vec<Option<Value>>> {
-    let mut stream = connect_system()?;
+    let stream = connect_system()?;
 
     // Hello must be the first call; the property calls are pipelined right behind it
-    let mut out = method_call(1, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", &[]);
+    let mut out = auth_preamble();
+    out.extend(method_call(1, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", &[]));
     for (i, name) in names.iter().enumerate() {
         out.extend(method_call(i as u32 + 2, dest, path, "org.freedesktop.DBus.Properties", "Get", &[iface, name]));
     }
-    stream.write_all(&out).ok()?;
+    (&stream).write_all(&out).ok()?;
+
+    // One buffered reader for the whole reply stream: the auth line and the messages after it
+    let mut reader = BufReader::new(&stream);
+    let mut line = Vec::new();
+    (&mut reader).take(512).read_until(b'\n', &mut line).ok()?;
+    if !line.starts_with(b"OK ") {
+        return None;
+    }
 
     let mut results = vec![None; names.len()];
     let mut pending = names.len() + 1;
     while pending > 0 {
-        let msg = read_message(&mut stream)?;
+        let msg = read_message(&mut reader)?;
         // 2 = METHOD_RETURN, 3 = ERROR
         let Some(serial) = msg.reply_serial.filter(|_| msg.kind == 2 || msg.kind == 3) else { continue };
         pending -= 1;
