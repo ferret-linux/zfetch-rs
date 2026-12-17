@@ -4,7 +4,7 @@
 #
 # Colors are indices into the theme's art palette (see DEFAULT_ART_COLORS in configloader.rs):
 # 0 bright red, 1 bright yellow, 2 bright green, 3 bright cyan, 4 bright blue, 5 bright magenta, 6 red, 7 magenta.
-import math, sys
+import math, os, re, sys
 # Shapes are functions (u, v) -> color index or None; u, v in [0,1], v downward.
 # Rendered so the logo looks square on screen (cells are ~2x taller than wide).
 def render(shape, w, h, fill, edge, ss=4):
@@ -98,9 +98,64 @@ if __name__ == "__main__" and "--write" in sys.argv:
         f, fill, edge = LOGOS[name]
         open(f"src/assets/distros/full/{fname}.txt", "w").write(render(f, 34, 17, fill, edge))
         open(f"src/assets/distros/small/{fname}-small.txt", "w").write(render(f, 20, 10, fill, edge))
-elif __name__ == "__main__":
+elif __name__ == "__main__" and not any(a.startswith("--") for a in sys.argv[1:]):
     names = sys.argv[1:] or list(LOGOS)
     for n in names:
         f, fill, edge = LOGOS[n]
         print(f"== {n} full"); print(render(f, 34, 17, fill, edge))
         print(f"== {n} small"); print(render(f, 20, 10, fill, edge))
+
+
+# ---- WM / DE logos: the projects' real logos, drawn in Braille ----
+# Icons are from Simple Icons (https://simpleicons.org, CC0), kept in tools/icons/.
+# Each Braille character is 2x4 dots; terminal cells are about 1:2, so dots are square.
+# Needs rsvg-convert and Pillow (only to regenerate).
+
+# id: (icon file, color index)
+WM_DE = {
+    "hyprland": ("hyprland", 3), "sway": ("sway", 2), "niri": ("niri", 5), "i3": ("i3", 4),
+    "bspwm": ("bspwm", 7), "awesome": ("awesomewm", 4), "gnome": ("gnome", 4), "kde": ("kde", 4),
+    "plasma": ("kdeplasma", 4), "xfce": ("xfce", 4), "cinnamon": ("cinnamon", 1), "pantheon": ("elementary", 4),
+}
+
+def braille(svg, cols, rows, color, ss=4):
+    import io, subprocess
+    from PIL import Image
+    dw, dh = cols * 2, rows * 4                     # dot grid
+    png = subprocess.run(["rsvg-convert", "-w", str(dw * ss), "-h", str(dh * ss), "-a", svg],
+                         check=True, capture_output=True).stdout
+    icon = Image.open(io.BytesIO(png)).convert("RGBA").getchannel("A")
+    # center the (aspect-preserved) raster on the dot grid, then average each dot's area
+    canvas = Image.new("L", (dw * ss, dh * ss), 0)
+    canvas.paste(icon, ((dw * ss - icon.width) // 2, (dh * ss - icon.height) // 2))
+    dots = canvas.resize((dw, dh), Image.Resampling.BOX).load()
+    bits = ((0, 0, 0x01), (0, 1, 0x02), (0, 2, 0x04), (1, 0, 0x08), (1, 1, 0x10), (1, 2, 0x20), (0, 3, 0x40), (1, 3, 0x80))
+    lines = []
+    for r in range(rows):
+        line = ""
+        for c in range(cols):
+            mask = sum(b for x, y, b in bits if dots[c * 2 + x, r * 4 + y] >= 128)
+            line += chr(0x2800 + mask) if mask else " "
+        lines.append(line.rstrip())
+    while lines and not lines[0]: lines.pop(0)
+    while lines and not lines[-1]: lines.pop()
+    pad = min(len(l) - len(l.lstrip()) for l in lines if l)
+    return "\n".join("{%d}" % color + l[pad:] for l in lines)
+
+def wm_de_art(key):
+    icon, color = WM_DE[key]
+    svg = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", icon + ".svg")
+    return braille(svg, 34, 17, color), braille(svg, 20, 10, color)
+
+if __name__ == "__main__" and "--wm" in sys.argv:
+    os.makedirs("src/assets/wm", exist_ok=True)
+    for f in os.listdir("src/assets/wm"):
+        os.remove(os.path.join("src/assets/wm", f))
+    for key in WM_DE:
+        full, small = wm_de_art(key)
+        open(f"src/assets/wm/{key}.txt", "w").write(full)
+        open(f"src/assets/wm/{key}-small.txt", "w").write(small)
+elif __name__ == "__main__" and "--wm-preview" in sys.argv:
+    for key in sys.argv[sys.argv.index("--wm-preview") + 1:] or WM_DE:
+        full, small = wm_de_art(key)
+        print("==", key); print(re.sub(r"\{\d\}", "", full)); print(re.sub(r"\{\d\}", "", small))
