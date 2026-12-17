@@ -12,15 +12,20 @@ use crate::visuals::renderer::Section;
 
 type Rows = Vec<(String, String)>;
 
-// `ZFETCH_TIMINGS=1` prints how long each module took to stderr (for profiling)
+// `ZFETCH_TIMINGS=1` prints, for each module, how long it took and when it finished (relative to
+// the first timed step) to stderr, to find the slow detections and the critical path
 pub fn timed<T>(name: &str, f: impl FnOnce() -> T) -> T {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ENABLED.get_or_init(|| std::env::var_os("ZFETCH_TIMINGS").is_some_and(|v| !v.is_empty() && v != "0")) {
-        return f();
-    }
-    let start = std::time::Instant::now();
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static ORIGIN: OnceLock<Option<Instant>> = OnceLock::new();
+    let origin = *ORIGIN.get_or_init(|| {
+        std::env::var_os("ZFETCH_TIMINGS").is_some_and(|v| !v.is_empty() && v != "0").then(Instant::now)
+    });
+    let Some(origin) = origin else { return f() };
+    let start = Instant::now();
     let out = f();
-    eprintln!("{:>8.1?}  {name}", start.elapsed());
+    let end = Instant::now();
+    eprintln!("{:>9.1?} {:>9.1?}  {name}", end - start, end - origin);
     out
 }
 
