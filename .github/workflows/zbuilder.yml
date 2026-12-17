@@ -19,12 +19,8 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             suffix: glibc-x86_64
-          - target: x86_64-unknown-linux-musl
-            suffix: musl-x86_64
           - target: aarch64-unknown-linux-gnu
             suffix: glibc-aarch64
-          - target: aarch64-unknown-linux-musl
-            suffix: musl-aarch64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -46,10 +42,9 @@ jobs:
       - name: Build Release Binary
         run: cross build --release --locked --target ${{ matrix.target }}
 
-      - name: Rename and Strip Binary
-        run: |
-          mv target/${{ matrix.target }}/release/zfetch ${{ env.BINARY_NAME }}
-          strip ${{ env.BINARY_NAME }} || true
+      - name: Rename Binary
+        # Symbols are stripped by the release profile (strip = true), for every target
+        run: mv target/${{ matrix.target }}/release/zfetch ${{ env.BINARY_NAME }}
 
       - name: Upload binary as artifact
         uses: actions/upload-artifact@v4

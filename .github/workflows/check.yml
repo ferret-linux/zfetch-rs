@@ -1,0 +1,37 @@
+name: Check
+
+on:
+  push:
+    branches: [stable]
+  pull_request:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Smoke run
+        run: |
+          cargo run --locked --release -- --help
+          cargo run --locked --release -- --print-config > /tmp/config.toml
+          XDG_CONFIG_HOME=/tmp/xdg cargo run --locked --release
