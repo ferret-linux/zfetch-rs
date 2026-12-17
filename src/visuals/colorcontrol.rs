@@ -30,6 +30,43 @@ pub fn get_art_colors() -> [TerminalColor; 8] {
     colors().art.map(to_terminal_color)
 }
 
+// Approximate RGB of a theme color (ANSI colors use the xterm default palette)
+pub fn theme_rgb(color: ThemeColor) -> [u8; 3] {
+    const BASE: [[u8; 3]; 16] = [
+        [0, 0, 0],
+        [205, 49, 49],
+        [13, 188, 121],
+        [229, 229, 16],
+        [36, 114, 200],
+        [188, 63, 188],
+        [17, 168, 205],
+        [229, 229, 229],
+        [102, 102, 102],
+        [241, 76, 76],
+        [35, 209, 139],
+        [245, 245, 67],
+        [59, 142, 234],
+        [214, 112, 214],
+        [41, 184, 219],
+        [255, 255, 255],
+    ];
+    match color {
+        ThemeColor::Rgb(r, g, b) => [r, g, b],
+        ThemeColor::Ansi(n @ 0..=15) => BASE[n as usize],
+        ThemeColor::Ansi(n @ 16..=231) => {
+            let n = n - 16;
+            let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+            [level(n / 36), level(n / 6 % 6), level(n % 6)]
+        }
+        ThemeColor::Ansi(n) => [8 + (n - 232) * 10; 3],
+    }
+}
+
+// The art palette ({0}..{7}) as RGB, for drawn animations
+pub fn art_rgb() -> [[u8; 3]; 8] {
+    colors().art.map(theme_rgb)
+}
+
 fn apply_color(text: &str, color: ThemeColor) -> String {
     match color {
         ThemeColor::Rgb(r, g, b) => text.with_rgb(r, g, b).to_string(),
