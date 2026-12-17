@@ -1,268 +1,98 @@
-// Image handling module for zfetch
-// Supports Kitty graphics protocol for Ghostty, Kitty, and Konsole terminals
-// Fine for now , but needs work (fix in v3)
+// Image output via the Kitty graphics protocol.
+// https://sw.kovidgoyal.net/kitty/graphics-protocol/
 
-use std::env;
+use std::io::Write;
 use std::path::Path;
 
-// Default zfetch image embedded in the binary
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+
+use crate::modules::userspace::terminal;
+
+// Default zfetch image embedded in the binary (small PNG, sent inline)
 const DEFAULT_IMAGE: &[u8] = include_bytes!("../assets/default/zfetch.png");
 
-// Check if terminal requires direct transmission (no file-based Kitty protocol support)
-fn needs_direct_transmission() -> bool {
-    env::var("KONSOLE_VERSION").is_ok() || env::var("WEZTERM_PANE").is_ok()
+// Terminals that implement the Kitty graphics protocol
+pub fn terminal_supports_kitty_graphics() -> bool {
+    matches!(terminal(), "Kitty" | "Ghostty" | "WezTerm" | "Konsole" | "Warp" | "Wayst")
 }
 
-// Display an image using the Kitty graphics protocol.
-// Automatically handles animated GIFs vs static images.
-pub fn display_image(path: &Path, box_cols: u16, box_rows: u16) -> Result<String, String> {
-    let abs_path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|e| format!("Failed to get current dir: {e}"))?
-            .join(path)
-    };
-//decoding, which is much faster than transmitting raw pixel data. The temp file write is a one-time cost and the file gets reused/overwritten on subsequent runs.
-
-    if !abs_path.exists() {
-        return Err(format!("Image file not found: {}", abs_path.display()));
-    }
-
-    if is_gif(&abs_path) {
-        display_kitty_gif(&abs_path, box_cols, box_rows)
-    } else {
-        display_kitty_static(&abs_path, box_cols, box_rows)
-    }
+// Terminals that can't read images from files (t=f), only inline data
+fn needs_inline_transfer() -> bool {
+    matches!(terminal(), "Konsole" | "WezTerm" | "Warp")
 }
 
-// Display a static image using Kitty protocol
-fn display_kitty_static(path: &Path, box_cols: u16, box_rows: u16) -> Result<String, String> {
-    // Konsole only supports direct transmission, not file-based
-    if needs_direct_transmission() {
-        return display_kitty_direct(path, box_cols, box_rows);
-    }
-
-    // Use file-based transmission for terminals that support it (faster)
-    let action = kitty_image::Action::TransmitAndDisplay(
-        kitty_image::ActionTransmission {
-            format: kitty_image::Format::Png,
-            medium: kitty_image::Medium::File,
-            ..Default::default()
-        },
-        kitty_image::ActionPut {
-            columns: box_cols as u32,
-            rows: box_rows as u32,
-            ..Default::default()
-        },
-    );
-
-    let mut command = kitty_image::Command::with_payload_from_path(action, path);
-    command.quietness = kitty_image::Quietness::SuppressAll;
-    Ok(kitty_image::WrappedCommand::new(command).to_string())
+fn is_png(data: &[u8]) -> bool {
+    data.starts_with(b"\x89PNG\r\n\x1a\n")
 }
 
-// Display image using direct transmission for terminals like Konsole
-fn display_kitty_direct(path: &Path, box_cols: u16, box_rows: u16) -> Result<String, String> {
-
-    // Load and encode image as PNG
-    let img = image::open(path).map_err(|e| format!("Failed to load image: {e}"))?;
-    let rgba = img.to_rgba8();
-    let (width, height) = (rgba.width(), rgba.height());
-
-    let action = kitty_image::Action::TransmitAndDisplay(
-        kitty_image::ActionTransmission {
-            format: kitty_image::Format::Rgba32,
-            medium: kitty_image::Medium::Direct,
-            width,
-            height,
-            ..Default::default()
-        },
-        kitty_image::ActionPut {
-            columns: box_cols as u32,
-            rows: box_rows as u32,
-            ..Default::default()
-        },
-    );
-
-    let raw_payload = rgba.into_raw();
-
-    // Send chunked with q=2 on every chunk to suppress terminal responses
-    send_kitty_chunked(&action, &raw_payload, box_cols, box_rows)
-}
-
-// Send image data in chunks with q=2 (suppress responses) on every chunk.
-// The kitty_image crate's send_chunked only sets quietness on the first chunk,
-// causing terminals like WezTerm to send responses on continuation chunks.
-fn send_kitty_chunked(action: &kitty_image::Action, payload: &[u8], _cols: u16, _rows: u16) -> Result<String, String> {
-    use std::io::Write;
-    use base64::Engine;
-
-    let mut stdout = std::io::stdout().lock();
-    let chunks: Vec<&[u8]> = payload.chunks(3072).collect();
-    let total = chunks.len();
-
+// Send `payload` inline in 4096-byte base64 chunks. `header` holds the image keys
+// (format, size, placement). q=2 on every chunk keeps the terminal from answering.
+fn write_inline(out: &mut Vec<u8>, header: &str, payload: &[u8]) {
+    let encoded = B64.encode(payload);
+    let chunks: Vec<&[u8]> = encoded.as_bytes().chunks(4096).collect();
+    let last = chunks.len().saturating_sub(1);
     for (i, chunk) in chunks.iter().enumerate() {
-        let more = if i + 1 < total { 1 } else { 0 };
-
+        let more = u8::from(i < last);
         if i == 0 {
-            // First chunk: include full action header with q=2
-            let mut cmd = kitty_image::Command::new(*action);
-            cmd.quietness = kitty_image::Quietness::SuppressAll;
-            cmd.m = more == 1;
-            cmd.payload = chunk.to_vec().into();
-            let wrapped = kitty_image::WrappedCommand::new(cmd);
-            write!(stdout, "{wrapped}").map_err(|e| format!("Failed to send image: {e}"))?;
+            let _ = write!(out, "\x1b_Ga=T,q=2,{header},m={more};");
         } else {
-            // Continuation chunks: include q=2 to suppress responses
-            let encoded = base64::engine::general_purpose::STANDARD.encode(chunk);
-            write!(stdout, "\x1b_Gq=2,a={},m={more};{encoded}\x1b\\", action.char())
-                .map_err(|e| format!("Failed to send image: {e}"))?;
+            let _ = write!(out, "\x1b_Gq=2,m={more};");
         }
+        out.extend_from_slice(chunk);
+        out.extend_from_slice(b"\x1b\\");
     }
-
-    let _ = stdout.flush();
-    Ok(String::new())
 }
 
-// Display an animated GIF using kitten icat
-fn display_kitty_gif(path: &Path, box_cols: u16, box_rows: u16) -> Result<String, String> {
-    use std::process::{Command, Stdio};
+// PNG bytes inline
+fn png_inline(out: &mut Vec<u8>, png: &[u8], cols: u16, rows: u16) {
+    write_inline(out, &format!("f=100,c={cols},r={rows}"), png);
+}
 
-    let (col, row) = get_cursor_position().unwrap_or((1, 1));
+// Any other format: decode to RGBA and send raw pixels
+fn decoded_inline(out: &mut Vec<u8>, data: &[u8], cols: u16, rows: u16) -> Result<(), String> {
+    let img = image::load_from_memory(data).map_err(|e| format!("could not decode image: {e}"))?.into_rgba8();
+    let header = format!("f=32,s={},v={},c={cols},r={rows}", img.width(), img.height());
+    write_inline(out, &header, img.as_raw());
+    Ok(())
+}
 
-    let status = Command::new("kitten")
-        .args([
-            "icat",
-            "--stdin=no",
-            "--scale-up",
-            &format!("--place={}x{}@{}x{}", box_cols, box_rows, col - 1, row - 1),
-            "--loop=-1",
-        ])
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .map_err(|e| format!("Failed to run kitten icat: {e}"))?;
+// Escape sequences that draw the image (or the built-in one) in a cols x rows cell box
+// at the cursor position.
+pub fn render(path: Option<&Path>, cols: u16, rows: u16) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let Some(path) = path else {
+        png_inline(&mut out, DEFAULT_IMAGE, cols, rows);
+        return Ok(out);
+    };
 
-    if status.success() {
-        Ok(String::new())
+    let abs = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let data = std::fs::read(&abs).map_err(|e| format!("could not read image {}: {e}", abs.display()))?;
+
+    if is_png(&data) && !needs_inline_transfer() {
+        // The terminal reads the file itself: only the path goes through the tty
+        let _ = write!(out, "\x1b_Ga=T,q=2,f=100,t=f,c={cols},r={rows};{}\x1b\\", B64.encode(abs.as_os_str().as_encoded_bytes()));
+    } else if is_png(&data) {
+        png_inline(&mut out, &data, cols, rows);
     } else {
-        Err("kitten icat failed".into())
+        // JPEG/GIF/...: the protocol only takes PNG or raw pixels (GIFs show their first frame)
+        decoded_inline(&mut out, &data, cols, rows)?;
     }
+    Ok(out)
 }
 
-// Display the embedded default zfetch image
-pub fn display_default_image(box_cols: u16, box_rows: u16) -> Result<String, String> {
-    // For Konsole, use direct transmission (it doesn't support file-based)
-    if needs_direct_transmission() {
-        return display_image_bytes(DEFAULT_IMAGE, box_cols, box_rows);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunking() {
+        let mut out = Vec::new();
+        write_inline(&mut out, "f=100", &[7u8; 5000]);
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.starts_with("\x1b_Ga=T,q=2,f=100,m=1;"));
+        assert!(s.contains("\x1b_Gq=2,m=0;"));
+        assert_eq!(s.matches("\x1b\\").count(), 2);
+        assert!(is_png(DEFAULT_IMAGE));
     }
-
-    // For Kitty/Ghostty, write to cache file and use fast file-based transmission
-    let cache_dir = env::var("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| {
-            env::var("HOME")
-                .map(|h| std::path::PathBuf::from(h).join(".cache"))
-                .unwrap_or_else(|_| std::env::temp_dir())
-        })
-        .join("zfetch");
-    std::fs::create_dir_all(&cache_dir)
-        .map_err(|e| format!("Failed to create cache dir: {e}"))?;
-    let cache_path = cache_dir.join("default.png");
-    std::fs::write(&cache_path, DEFAULT_IMAGE)
-        .map_err(|e| format!("Failed to write cache image: {e}"))?;
-
-    let action = kitty_image::Action::TransmitAndDisplay(
-        kitty_image::ActionTransmission {
-            format: kitty_image::Format::Png,
-            medium: kitty_image::Medium::File,
-            ..Default::default()
-        },
-        kitty_image::ActionPut {
-            columns: box_cols as u32,
-            rows: box_rows as u32,
-            ..Default::default()
-        },
-    );
-
-    let mut command = kitty_image::Command::with_payload_from_path(action, &cache_path);
-    command.quietness = kitty_image::Quietness::SuppressAll;
-    Ok(kitty_image::WrappedCommand::new(command).to_string())
-}
-
-// Display an image from raw bytes using Kitty protocol
-fn display_image_bytes(data: &[u8], box_cols: u16, box_rows: u16) -> Result<String, String> {
-
-    let img = image::load_from_memory(data).map_err(|e| format!("Failed to load image: {e}"))?;
-    let rgba = img.to_rgba8();
-    let (width, height) = (rgba.width(), rgba.height());
-
-    let action = kitty_image::Action::TransmitAndDisplay(
-        kitty_image::ActionTransmission {
-            format: kitty_image::Format::Rgba32,
-            medium: kitty_image::Medium::Direct,
-            width,
-            height,
-            ..Default::default()
-        },
-        kitty_image::ActionPut {
-            columns: box_cols as u32,
-            rows: box_rows as u32,
-            ..Default::default()
-        },
-    );
-
-    let raw_payload = rgba.into_raw();
-    send_kitty_chunked(&action, &raw_payload, box_cols, box_rows)?;
-
-    Ok(String::new())
-}
-
-fn is_gif(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("gif"))
-}
-
-// Query current cursor position using ANSI DSR
-fn get_cursor_position() -> Option<(u16, u16)> {
-    use std::io::{Read, Write};
-
-    let mut termios: libc::termios = unsafe { std::mem::zeroed() };
-    if unsafe { libc::tcgetattr(0, &mut termios) } != 0 {
-        return None;
-    }
-    let original = termios;
-
-    termios.c_lflag &= !(libc::ICANON | libc::ECHO);
-    termios.c_cc[libc::VMIN] = 0;
-    termios.c_cc[libc::VTIME] = 1;
-
-    if unsafe { libc::tcsetattr(0, libc::TCSANOW, &termios) } != 0 {
-        return None;
-    }
-
-    let mut stdout = std::io::stdout();
-    let _ = stdout.write_all(b"\x1b[6n");
-    let _ = stdout.flush();
-
-    let mut buf = [0u8; 32];
-    let mut len = 0;
-    for byte in std::io::stdin().lock().bytes().flatten() {
-        buf[len] = byte;
-        len += 1;
-        if byte == b'R' || len >= 31 {
-            break;
-        }
-    }
-
-    unsafe { libc::tcsetattr(0, libc::TCSANOW, &original) };
-
-    let s = std::str::from_utf8(&buf[..len]).ok()?;
-    let coords = s.strip_prefix("\x1b[")?.strip_suffix('R')?;
-    let (row, col) = coords.split_once(';')?;
-    Some((col.parse().ok()?, row.parse().ok()?))
 }
