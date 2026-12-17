@@ -111,6 +111,27 @@ pub struct LayoutRegions {
 }
 
 impl App {
+    // The settings the editor manages, as a config (colors follow the selected theme)
+    pub fn to_config(&self) -> Config {
+        let path =
+            |p: &Option<String>| p.as_deref().filter(|p| !p.is_empty()).map(crate::configloader::expand_home_path);
+        Config {
+            os_art: self.os_art.clone(),
+            art_position: self.art_position,
+            theme: self.theme,
+            colors: crate::configloader::ColorConfig::from_theme(self.theme),
+            custom_art: path(&self.custom_art),
+            image: self.image,
+            image_path: path(&self.image_path),
+            nerd_fonts: self.nerd_fonts,
+            box_style: self.box_style,
+            border_line_style: self.border_line_style,
+            core: self.core.clone(),
+            hardware: HardwareToggles { gpu_display: self.gpu_display, ..self.hardware.clone() },
+            userspace: UserspaceToggles { colors_style: self.colors_style, ..self.userspace.clone() },
+        }
+    }
+
     pub fn from_config(config: &Config) -> Self {
         let theme = config.theme;
 
