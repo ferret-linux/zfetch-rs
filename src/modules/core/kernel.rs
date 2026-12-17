@@ -1,58 +1,73 @@
-use crate::helpers::read_first_line;
+use std::ffi::CStr;
+use std::sync::OnceLock;
 
-const UNKNOWN: &str = "unknown";
-
-// Get the kernel version
-pub fn kernel() -> String {
-    #[cfg(target_os = "linux")]
-    {
-        read_first_line("/proc/sys/kernel/osrelease")
-            .map(|s| {
-                // Strip trailing architecture suffix (e.g. .x86_64, .aarch64, .i686, .armv7l, .ppc64le)
-                let s = s.rsplit_once('.')
-                    .filter(|(_, arch)| matches!(*arch,
-                        "x86_64" | "i686" | "i386" | "aarch64" | "armv7l" | "armv7hl" |
-                        "armv6l" | "ppc64le" | "ppc64" | "s390x" | "riscv64"
-                    ))
-                    .map(|(rest, _)| rest)
-                    .unwrap_or(&s);
-                // Strip distro/build tag (e.g. .fc43, .el9, .mga9)
-                let s = s.rsplit_once('.')
-                    .filter(|(_, tag)| {
-                        let bytes = tag.as_bytes();
-                        bytes.len() >= 2
-                            && bytes[..2].iter().all(|b| b.is_ascii_alphabetic())
-                            && bytes[2..].iter().all(|b| b.is_ascii_digit())
-                    })
-                    .map(|(rest, _)| rest)
-                    .unwrap_or(s);
-                // Strip numeric-only build suffix (e.g. -200 in 6.14.6-200) but preserve named ones (e.g. -cachyos)
-                let s = s.rsplit_once('-')
-                    .filter(|(_, suffix)| suffix.bytes().all(|b| b.is_ascii_digit()))
-                    .map(|(rest, _)| rest)
-                    .unwrap_or(s);
-                s.to_string()
-            })
-            .unwrap_or_else(|| UNKNOWN.to_string())
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
-    {
-        use std::ffi::CStr;
-        use std::mem::MaybeUninit;
-        let mut info: MaybeUninit<libc::utsname> = MaybeUninit::uninit();
-        if unsafe { libc::uname(info.as_mut_ptr()) } == 0 {
-            let info = unsafe { info.assume_init() };
-            let release = unsafe { CStr::from_ptr(info.release.as_ptr()) };
-            if let Ok(s) = release.to_str() {
-                return s.to_string();
-            }
+// (release, machine) from a single uname(2) call
+fn uname() -> &'static (String, String) {
+    static UNAME: OnceLock<(String, String)> = OnceLock::new();
+    UNAME.get_or_init(|| {
+        let mut u: libc::utsname = unsafe { std::mem::zeroed() };
+        // SAFETY: u is a valid utsname buffer
+        if unsafe { libc::uname(&mut u) } != 0 {
+            return (String::new(), String::new());
         }
-        UNKNOWN.to_string()
-    }
+        // SAFETY: uname NUL-terminates every field
+        let field = |f: &[libc::c_char]| unsafe { CStr::from_ptr(f.as_ptr()) }.to_string_lossy().into_owned();
+        (field(&u.release), field(&u.machine))
+    })
+}
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
-    {
-        "unsupported platform".to_string()
+// Make a kernel release more readable: drop the architecture suffix (".x86_64"),
+// distro build tags (".fc43", ".el9") and numeric-only build numbers ("-200"),
+// while keeping named flavours ("-cachyos", "-arch1-1").
+pub fn tidy_release(release: &str) -> &str {
+    const ARCHES: &[&str] = &[
+        "x86_64", "i686", "i386", "aarch64", "armv7l", "armv7hl", "armv6l", "ppc64le", "ppc64", "s390x", "riscv64",
+        "loongarch64", "noarch",
+    ];
+    let mut s = release;
+    if let Some((rest, arch)) = s.rsplit_once('.') {
+        if ARCHES.contains(&arch) {
+            s = rest;
+        }
+    }
+    if let Some((rest, tag)) = s.rsplit_once('.') {
+        let b = tag.as_bytes();
+        if b.len() >= 3 && b[..2].iter().all(u8::is_ascii_alphabetic) && b[2..].iter().all(u8::is_ascii_digit) {
+            s = rest;
+        }
+    }
+    if let Some((rest, suffix)) = s.rsplit_once('-') {
+        if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) && rest.contains('.') {
+            s = rest;
+        }
+    }
+    s
+}
+
+// Kernel release
+pub fn kernel() -> Option<String> {
+    let release = &uname().0;
+    (!release.is_empty()).then(|| tidy_release(release).to_string())
+}
+
+// Machine architecture
+pub fn platform() -> Option<String> {
+    let machine = &uname().1;
+    (!machine.is_empty()).then(|| machine.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tidy_release;
+
+    #[test]
+    fn releases() {
+        assert_eq!(tidy_release("6.14.6-200.fc42.x86_64"), "6.14.6");
+        assert_eq!(tidy_release("5.14.0-427.el9.x86_64"), "5.14.0");
+        assert_eq!(tidy_release("6.12.1-arch1-1"), "6.12.1-arch1");
+        assert_eq!(tidy_release("6.15.2-2-cachyos"), "6.15.2-2-cachyos");
+        assert_eq!(tidy_release("7.3.6-17-omarchy"), "7.3.6-17-omarchy");
+        assert_eq!(tidy_release("6.1.0-18-amd64"), "6.1.0-18-amd64");
+        assert_eq!(tidy_release("6.8.0"), "6.8.0");
     }
 }
