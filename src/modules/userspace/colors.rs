@@ -1,41 +1,44 @@
-#[derive(Debug, Clone, Copy, PartialEq)]
+use crate::configloader::{enum_from_str, InvalidValue};
+use std::str::FromStr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ColorSwatchStyle {
+    #[default]
     Circle,
     Ring,
     Box,
 }
 
+enum_from_str!(ColorSwatchStyle, "\"circle\", \"ring\" or \"box\"", {
+    "circle" => Self::Circle,
+    "ring" => Self::Ring,
+    "box" => Self::Box,
+});
+
 impl ColorSwatchStyle {
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            "circle" => Some(Self::Circle),
-            "ring"   => Some(Self::Ring),
-            "box"    => Some(Self::Box),
-            _ => None,
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Circle => "circle",
+            Self::Ring => "ring",
+            Self::Box => "box",
         }
     }
 }
 
-impl Default for ColorSwatchStyle {
-    fn default() -> Self { Self::Circle }
-}
-
+// Swatches for the 8 base palette colors, so they follow the terminal theme
 pub fn colors(style: ColorSwatchStyle) -> String {
-    let (swatch, reset) = match style {
-        ColorSwatchStyle::Circle => ("●", "\x1b[0m"),
-        ColorSwatchStyle::Ring   => ("◉", "\x1b[0m"),
-        ColorSwatchStyle::Box    => ("■", "\x1b[0m"),
+    use std::fmt::Write;
+    let swatch = match style {
+        ColorSwatchStyle::Circle => '●',
+        ColorSwatchStyle::Ring => '◉',
+        ColorSwatchStyle::Box => '■',
     };
-
-    let mut result = String::new();
-
-    // Terminal palette colors 0–7 via 256-color mode — reads actual theme colors
-    for idx in 0u8..8 {
-        result.push_str(&format!("\x1b[38;5;{}m{}", idx, swatch));
-        result.push_str(reset);
-        result.push(' ');
+    let mut out = String::with_capacity(8 * 16);
+    for idx in 30..38 {
+        if idx > 30 {
+            out.push(' ');
+        }
+        let _ = write!(out, "\x1b[{idx}m{swatch}\x1b[0m");
     }
-    if result.ends_with(' ') { result.pop(); }
-
-    result
+    out
 }

@@ -1,397 +1,353 @@
-// Font finder module for zfetch.
-// Parses terminal configs to find the in-use font.
+// Terminal font detection: reads the active terminal's config (following includes).
+// Values that need a subprocess (fc-match, gsettings, dconf) are cached against the
+// config they came from.
 
-use std::fs;
-use std::env;
-use memchr::memmem;
-use super::userspace::terminal;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-// Get the terminal font by parsing config files
-pub fn find_font() -> String {
-    let term = terminal();
-    let home = env::var("HOME").unwrap_or_default();
-    let config_home = env::var("XDG_CONFIG_HOME")
-        .unwrap_or_else(|_| format!("{}/.config", home));
-    let term_lower = term.to_lowercase();
-    let result = if term_lower.contains("kitty") {
-        font_from_kitty(&config_home)
-    } else if term_lower.contains("alacritty") {
-        font_from_alacritty(&config_home)
-    } else if term_lower.starts_with("foot") {
-        font_from_foot(&config_home)
-    } else if term_lower.contains("ghostty") {
-        font_from_ghostty(&config_home)
-    } else if term_lower.contains("gnome terminal") || term_lower.contains("gnome-terminal") {
-        font_from_gnome_terminal()
-    } else if term_lower.contains("gnome console") || term_lower.contains("kgx") {
-        font_from_gnome_console()
-    } else if term_lower.contains("ptyxis") {
-        font_from_ptyxis()
-    } else if term_lower.contains("konsole") {
-        font_from_konsole(&home, &config_home)
-    } else if term_lower.contains("wezterm") {
-        font_from_wezterm(&config_home)
+use crate::cache;
+use crate::helpers::command_text;
+use crate::modules::userspace::terminal;
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+fn config_home() -> PathBuf {
+    crate::configloader::config_base_dir().unwrap_or_else(|| home().join(".config"))
+}
+
+// Raw font family of the active terminal, e.g. "JetBrainsMono Nerd Font"
+pub fn terminal_font() -> &'static str {
+    static FONT: OnceLock<String> = OnceLock::new();
+    FONT.get_or_init(|| detect().unwrap_or_default())
+}
+
+// Display name for the Terminal Font row; None if the font could not be determined
+pub fn terminal_font_display() -> Option<String> {
+    let font = terminal_font();
+    (!font.is_empty()).then(|| clean_font_name(font))
+}
+
+fn detect() -> Option<String> {
+    let cfg = config_home();
+    let family = match terminal() {
+        "Kitty" => from_kitty(&cfg),
+        "Ghostty" => from_ghostty(&cfg),
+        "Alacritty" => from_alacritty(&cfg),
+        "Foot" => from_foot(&cfg),
+        "WezTerm" => from_wezterm(&cfg),
+        "Konsole" => from_konsole(&cfg),
+        "GNOME Terminal" => from_gnome_terminal(),
+        "GNOME Console" => from_gsettings_app("org.gnome.Console", "custom-font"),
+        "Ptyxis" => from_gsettings_app("org.gnome.Ptyxis", "font-name"),
+        _ => None,
+    }?;
+    let family = family.trim().trim_matches(['"', '\'']).trim();
+    if is_generic_family(family) {
+        resolve_font_alias(family)
     } else {
-        None
-    };
-
-    result
-        .or_else(font_from_gsettings_monospace)
-        .unwrap_or_else(|| "unknown".to_string())
-}
-
-// Parse Kitty config (~/.config/kitty/kitty.conf)
-fn font_from_kitty(config_home: &str) -> Option<String> {
-    if config_home.is_empty() { return None; }
-    let path = format!("{}/kitty/kitty.conf", config_home);
-    let content = fs::read_to_string(path).ok()?;
-
-    for line in content.lines() {
-        let line = line.trim();
-        if line.starts_with('#') { continue; }
-        if let Some(val) = line.strip_prefix("font_family") {
-            let font = val.trim();
-            if !font.is_empty() {
-                return Some(clean_font_name(font));
-            }
-        }
+        (!family.is_empty()).then(|| family.to_string())
     }
-    None
 }
 
-// Parse Alacritty config (~/.config/alacritty/alacritty.toml)
-fn font_from_alacritty(config_home: &str) -> Option<String> {
-    if config_home.is_empty() { return None; }
-    let path = format!("{}/alacritty/alacritty.toml", config_home);
-    let content = fs::read_to_string(&path).ok()?;
+fn is_generic_family(f: &str) -> bool {
+    matches!(f.to_ascii_lowercase().as_str(), "monospace" | "mono" | "sans-serif" | "sans" | "serif" | "system-ui")
+}
 
-    // Find [font.normal] section then grab the first family= within it
-    let mut in_font_section = false;
+// ---- key/value configs with include directives (kitty, ghostty) ----
+
+// Look up the last value of `key` in a config, following include directives up to a small depth.
+// `split` turns a line into (key, value); `include` recognises include lines and returns the path.
+fn last_value(
+    path: &Path,
+    key: &str,
+    split: fn(&str) -> Option<(&str, &str)>,
+    include: fn(&str, &str) -> Option<String>,
+    depth: u8,
+) -> Option<String> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    let mut found = None;
     for line in content.lines() {
         let line = line.trim();
-        if line.starts_with('[') {
-            in_font_section = line == "[font]" || line == "[font.normal]";
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if !in_font_section { continue; }
-        if line.starts_with('#') { continue; }
-
-        // Handle inline table: normal = { family = "Hack Nerd Font", style = "Regular" }
-        if line.starts_with("normal") {
-            if let Some(fam_pos) = line.find("family") {
-                let after = &line[fam_pos + 6..]; // skip "family"
-                if let Some(eq_pos) = after.find('=') {
-                    let val = after[eq_pos + 1..].trim().trim_matches(['"', '\'']);
-                    let val = val.split([',', '}']).next().unwrap_or("").trim().trim_matches(['"', '\'']);
-                    if !val.is_empty() {
-                        return Some(clean_font_name(val));
-                    }
+        let Some((k, v)) = split(line) else { continue };
+        if k == key {
+            let v = v.trim();
+            // An empty value resets to the default
+            found = (!v.is_empty()).then(|| v.to_string());
+        } else if depth > 0 {
+            if let Some(inc) = include(k, v.trim()) {
+                let inc_path = resolve_path(dir, &inc);
+                if let Some(v) = last_value(&inc_path, key, split, include, depth - 1) {
+                    found = Some(v);
                 }
             }
         }
-
-        // Handle standalone: family = "Font Name"
-        if let Some(val) = line.strip_prefix("family =").or_else(|| line.strip_prefix("family=")) {
-            let font = val.trim().trim_matches(['"', '\'']);
-            if !font.is_empty() {
-                return Some(clean_font_name(font));
-            }
-        }
     }
-    None
+    found
 }
 
-// Parse Foot config (~/.config/foot/foot.ini)
-fn font_from_foot(config_home: &str) -> Option<String> {
-    if config_home.is_empty() { return None; }
-    let path = format!("{}/foot/foot.ini", config_home);
-    let content = fs::read_to_string(&path).ok()?;
-
-    for line in content.lines() {
-        let line = line.trim();
-        if line.starts_with('#') {
-            continue;
-        }
-        if let Some(val) = line.strip_prefix("font=") {
-            // Strip size specifier e.g. "JetBrains Mono:size=12"
-            let font = val.split(':').next().unwrap_or(val).trim();
-            if !font.is_empty() {
-                return Some(clean_font_name(font));
-            }
-        }
+fn resolve_path(dir: &Path, p: &str) -> PathBuf {
+    if let Some(rest) = p.strip_prefix("~/") {
+        home().join(rest)
+    } else if Path::new(p).is_absolute() {
+        PathBuf::from(p)
+    } else {
+        dir.join(p)
     }
-    None
 }
 
-// Parse Ghostty config (~/.config/ghostty/config.ghostty)
-fn font_from_ghostty(config_home: &str) -> Option<String> {
-    if config_home.is_empty() { return None; }
-    let path = format!("{}/ghostty/config.ghostty", config_home);
-    let content = fs::read_to_string(path).ok()?;
-
-    for line in content.lines() {
-        let line = line.trim();
-        if line.starts_with('#') { continue; }
-        if let Some(val) = line.strip_prefix("font-family =")
-            .or_else(|| line.strip_prefix("font-family=")) {
-            let font = val.trim().trim_matches(['"', '\'']);
-            if !font.is_empty() {
-                return Some(clean_font_name(font));
-            }
-        }
+fn from_kitty(cfg: &Path) -> Option<String> {
+    fn split(l: &str) -> Option<(&str, &str)> {
+        l.split_once(char::is_whitespace).or(Some((l, "")))
     }
-    None
+    let include = |k: &str, v: &str| (k == "include").then(|| v.to_string());
+    let v = last_value(&cfg.join("kitty/kitty.conf"), "font_family", split, include, 3)
+        .unwrap_or_else(|| "monospace".into());
+    // Newer kitty syntax: font_family family="JetBrains Mono" style=...
+    if let Some(rest) = v.strip_prefix("family=") {
+        let rest = rest.trim_start_matches(['"', '\'']);
+        let end = rest.find(['"', '\'']).unwrap_or(rest.len());
+        return Some(rest[..end].to_string());
+    }
+    Some(v)
 }
 
-// Parse Konsole profile (~/.local/share/konsole/*.profile)
-fn font_from_konsole(home: &str, config_home: &str) -> Option<String> {
-    if home.is_empty() { return None; }
-    let read_font = |path: &std::path::Path| -> Option<String> {
-        let content = fs::read(path).ok()?;
-        // Handle Font= at start of file or after newline
-        let pos = if content.starts_with(b"Font=") {
-            Some(0)
-        } else {
-            memmem::find(&content, b"\nFont=").map(|p| p + 1)
-        }?;
-        let after = &content[pos + 5..];
-        let end = memchr::memchr(b'\n', after).unwrap_or(after.len());
-        let comma = memchr::memchr(b',', after).unwrap_or(end);
-        let font = std::str::from_utf8(&after[..end.min(comma)]).ok()?;
-        Some(clean_font_name(font.trim()))
+fn from_ghostty(cfg: &Path) -> Option<String> {
+    fn split(l: &str) -> Option<(&str, &str)> {
+        l.split_once('=').map(|(k, v)| (k.trim(), v))
+    }
+    // config-file = path (a leading '?' marks it optional)
+    let include = |k: &str, v: &str| (k == "config-file").then(|| v.trim_matches('"').trim_start_matches('?').to_string());
+    let dir = cfg.join("ghostty");
+    ["config", "config.ghostty"]
+        .iter()
+        .filter_map(|f| last_value(&dir.join(f), "font-family", split, include, 3))
+        .next_back()
+        // Ghostty's built-in default
+        .or_else(|| Some("JetBrains Mono".into()))
+}
+
+fn from_foot(cfg: &Path) -> Option<String> {
+    fn split(l: &str) -> Option<(&str, &str)> {
+        l.split_once('=').map(|(k, v)| (k.trim(), v))
+    }
+    let include = |k: &str, v: &str| (k == "include").then(|| v.to_string());
+    let v = last_value(&cfg.join("foot/foot.ini"), "font", split, include, 3).unwrap_or_else(|| "monospace".into());
+    // "JetBrains Mono:size=11,Noto Color Emoji" -> "JetBrains Mono"
+    Some(v.split([',', ':']).next().unwrap_or("").to_string())
+}
+
+// ---- alacritty (TOML) ----
+
+fn from_alacritty(cfg: &Path) -> Option<String> {
+    fn find(path: &Path, depth: u8) -> Option<String> {
+        let doc: toml_edit::DocumentMut = std::fs::read_to_string(path).ok()?.parse().ok()?;
+        let own = doc
+            .get("font")
+            .and_then(|f| f.get("normal"))
+            .and_then(|n| n.get("family"))
+            .and_then(|f| f.as_str())
+            .map(str::to_string);
+        if own.is_some() || depth == 0 {
+            return own;
+        }
+        // Imported files are applied first, so the main file wins; search imports last-to-first
+        let imports = doc
+            .get("general")
+            .and_then(|g| g.get("import"))
+            .or_else(|| doc.get("import"))
+            .and_then(|i| i.as_array())?;
+        let dir = path.parent().unwrap_or(Path::new("/"));
+        imports
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .find_map(|p| find(&resolve_path(dir, p), depth - 1))
+    }
+    find(&cfg.join("alacritty/alacritty.toml"), 3).or_else(|| Some("monospace".into()))
+}
+
+// ---- wezterm (Lua; best effort) ----
+
+fn from_wezterm(cfg: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(cfg.join("wezterm/wezterm.lua"))
+        .or_else(|_| std::fs::read_to_string(home().join(".wezterm.lua")))
+        .ok();
+    let Some(content) = content else {
+        return Some("JetBrains Mono".into()); // WezTerm's built-in default
     };
-    let from_rc = fs::read_to_string(format!("{}/konsolerc", config_home)).ok()
-        .and_then(|rc| {
-            let name = rc.lines()
-                .find(|l| l.starts_with("DefaultProfile="))
-                .and_then(|l| l.strip_prefix("DefaultProfile="))
-                .map(|s| s.trim().to_string())?;
-            read_font(std::path::Path::new(&format!("{}/.local/share/konsole/{}", home, name)))
-                .or_else(|| read_font(std::path::Path::new(&format!("/usr/share/konsole/{}", name))))
-        });
+    let call = content.find("wezterm.font")?;
+    let after = &content[call..];
+    // Only look inside the call's argument list
+    let open = after.find(['(', '{'])?;
+    let args = &after[open..];
+    let args = &args[..args.find(')').unwrap_or(args.len())];
+    let search = match args.find("family") {
+        Some(p) => &args[p..],
+        None => args,
+    };
+    let start = search.find(['"', '\''])?;
+    let quote = search.as_bytes()[start] as char;
+    let rest = &search[start + 1..];
+    Some(rest[..rest.find(quote)?].to_string())
+}
 
-    from_rc.or_else(|| {
-        fs::read_dir("/usr/share/konsole").ok()?.flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "profile"))
-            .find_map(|e| read_font(&e.path()))
+// ---- konsole ----
+
+fn from_konsole(cfg: &Path) -> Option<String> {
+    let read_font = |path: &Path| -> Option<String> {
+        let content = std::fs::read_to_string(path).ok()?;
+        let line = content.lines().find_map(|l| l.trim().strip_prefix("Font="))?;
+        Some(line.split(',').next()?.trim().to_string())
+    };
+    let profile = std::fs::read_to_string(cfg.join("konsolerc"))
+        .ok()
+        .and_then(|rc| rc.lines().find_map(|l| l.trim().strip_prefix("DefaultProfile=").map(str::to_string)));
+    if let Some(profile) = profile {
+        let local = home().join(".local/share/konsole").join(&profile);
+        if let Some(f) = read_font(&local).or_else(|| read_font(&Path::new("/usr/share/konsole").join(&profile))) {
+            return Some(f);
+        }
+    }
+    // Konsole's default is the system monospace font
+    Some("monospace".into())
+}
+
+// ---- GNOME (gsettings / dconf), cached against the dconf database ----
+
+fn dconf_fingerprint() -> String {
+    cache::file_fingerprint(&config_home().join("dconf/user"))
+}
+
+fn gsettings_font(schema: &str, key: &str) -> Option<String> {
+    let raw = command_text("gsettings", &["get", schema, key])?;
+    strip_font_size(raw.trim_matches('\''))
+}
+
+// "JetBrains Mono 11" -> "JetBrains Mono"
+fn strip_font_size(font: &str) -> Option<String> {
+    let name = match font.rsplit_once(' ') {
+        Some((name, size)) if size.parse::<f32>().is_ok() => name,
+        _ => font,
+    };
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn system_monospace() -> Option<String> {
+    gsettings_font("org.gnome.desktop.interface", "monospace-font-name")
+}
+
+fn from_gsettings_app(schema: &'static str, font_key: &'static str) -> Option<String> {
+    cache::get_or_compute(&format!("font:{schema}"), &dconf_fingerprint(), || {
+        match command_text("gsettings", &["get", schema, "use-system-font"]).as_deref() {
+            Some("false") => gsettings_font(schema, font_key).or_else(system_monospace),
+            _ => system_monospace(),
+        }
     })
 }
 
-// Parse GNOME Terminal via dconf
-fn font_from_gnome_terminal() -> Option<String> {
-    // Get the default profile UUID first
-    let default_profile = run_command("dconf", &["read", "/org/gnome/terminal/legacy/profiles:/default"])
-        .map(|s| s.trim_matches('\'').to_string())
-        .filter(|s| !s.is_empty());
-
-    // If we have a default profile UUID, read just that profile
-    let profile_path = if let Some(uuid) = default_profile {
-        format!("/org/gnome/terminal/legacy/profiles:/:{}/", uuid)
-    } else {
-        // Fallback: no default set, dump all and use first custom-font profile
-        return font_from_gnome_terminal_scan();
-    };
-
-    let use_system = run_command("dconf", &["read", &format!("{}use-system-font", profile_path)]);
-
-    if matches!(use_system.as_deref(), Some("true") | None | Some("")) {
-        return font_from_gsettings_monospace();
-    }
-
-    let font_raw = run_command("dconf", &["read", &format!("{}font", profile_path)])
-        .map(|s| s.trim_matches('\'').to_string())
-        .filter(|s| !s.is_empty())?;
-
-    let font = font_raw.rsplit_once(' ').map(|(name, _)| name).unwrap_or(&font_raw);
-    if font.is_empty() {
-        return font_from_gsettings_monospace();
-    }
-    Some(clean_font_name(font))
-}
-
-// Fallback: scan all profiles and return first one with a custom font
-fn font_from_gnome_terminal_scan() -> Option<String> {
-    let content = match run_command("dconf", &["dump", "/org/gnome/terminal/legacy/profiles:/"]) {
-        Some(s) => s,
-        None => return font_from_gsettings_monospace(),
-    };
-    let content = content.as_str();
-    let mut use_system = true;
-    let mut found_font: Option<String> = None;
-    for line in content.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            if !use_system {
-                if let Some(f) = found_font {
-                    return Some(clean_font_name(&f));
-                }
-            }
-            use_system = true;
-            found_font = None;
-        } else if line.starts_with("use-system-font=") {
-            use_system = line.ends_with("true");
-        } else if line.starts_with("font=") {
-            let font = line.trim_start_matches("font=").trim_matches('\'');
-            let font = font.rsplit_once(' ').map(|(name, _)| name).unwrap_or(font);
-            if !font.is_empty() {
-                found_font = Some(font.to_string());
-            }
+fn from_gnome_terminal() -> Option<String> {
+    cache::get_or_compute("font:gnome-terminal", &dconf_fingerprint(), || {
+        let base = "/org/gnome/terminal/legacy/profiles:/";
+        let uuid = command_text("dconf", &["read", &format!("{base}default")])
+            .map(|s| s.trim_matches('\'').to_string())
+            .or_else(|| {
+                // No explicit default: the first profile in the list
+                let list = command_text("dconf", &["read", &format!("{base}list")])?;
+                list.split('\'').nth(1).map(str::to_string)
+            })?;
+        let profile = format!("{base}:{uuid}/");
+        match command_text("dconf", &["read", &format!("{profile}use-system-font")]).as_deref() {
+            Some("false") => command_text("dconf", &["read", &format!("{profile}font")])
+                .and_then(|f| strip_font_size(f.trim_matches('\'')))
+                .or_else(system_monospace),
+            _ => system_monospace(),
         }
-    }
-    if !use_system {
-        if let Some(f) = found_font {
-            return Some(clean_font_name(&f));
-        }
-    }
-
-    font_from_gsettings_monospace()
+    })
 }
 
-// Parse WezTerm config (~/.config/wezterm/wezterm.lua)
-fn font_from_wezterm(config_home: &str) -> Option<String> {
-    if config_home.is_empty() { return None; }
-    let home = env::var("HOME").unwrap_or_default();
-    let content = fs::read(format!("{}/wezterm/wezterm.lua", config_home))
-        .or_else(|_| fs::read(format!("{}/.wezterm.lua", home)))
-        .ok()?;
-
-    // Look for wezterm.font("Font Name"), wezterm.font { family = "Font Name" },
-    // or wezterm.font_with_fallback variations
-    let pos = memmem::find(&content, b"wezterm.font")
-        .filter(|&p| {
-            // Make sure it's wezterm.font( or wezterm.font{ or wezterm.font_with_fallback
-            let after = &content[p + 12..];
-            matches!(after.first(), Some(b'(' | b' ' | b'{' | b'_'))
-        })?;
-    let after = &content[pos + 12..];
-
-    // Try to find family = "..." pattern (table syntax)
-    if let Some(fam_pos) = memmem::find(after, b"family") {
-        let after_fam = &after[fam_pos + 6..];
-        // Skip whitespace and '='
-        let rest = after_fam.iter().position(|&b| b == b'=')?;
-        let after_eq = &after_fam[rest + 1..];
-        let start = memchr::memchr2(b'"', b'\'', after_eq)?;
-        let quote_char = after_eq[start];
-        let inner = &after_eq[start + 1..];
-        let end = memchr::memchr(quote_char, inner)?;
-        let font = std::str::from_utf8(&inner[..end]).ok()?.trim();
-        if !font.is_empty() {
-            return Some(clean_font_name(font));
-        }
-    }
-
-    // Fallback: direct string argument wezterm.font("Font Name")
-    let start = memchr::memchr2(b'"', b'\'', after)?;
-    let quote_char = after[start];
-    let inner = &after[start + 1..];
-    let end = memchr::memchr(quote_char, inner)?;
-    let font = std::str::from_utf8(&inner[..end]).ok()?.trim();
-    if !font.is_empty() {
-        return Some(clean_font_name(font));
-    }
-    None
+// Resolve a generic family (monospace, ...) to the installed font via fontconfig
+fn resolve_font_alias(alias: &str) -> Option<String> {
+    let fp = format!(
+        "{}|{}|{}",
+        cache::file_fingerprint(&config_home().join("fontconfig/fonts.conf")),
+        cache::file_fingerprint(Path::new("/etc/fonts/local.conf")),
+        cache::file_fingerprint(Path::new("/etc/fonts/conf.d")),
+    );
+    cache::get_or_compute(&format!("fc:{alias}"), &fp, || command_text("fc-match", &[alias, "-f", "%{family[0]}"]))
 }
 
-// Run a command and return stdout as a trimmed string if successful
-fn run_command(cmd: &str, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(cmd)
-        .args(args)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if s.is_empty() { None } else { Some(s) }
-}
-
-// Get a raw gsettings value as a string (no font processing)
-fn gsettings_get_raw(schema: &str, key: &str) -> Option<String> {
-    run_command("gsettings", &["get", schema, key])
-}
-
-// Get font from a gsettings key, stripping trailing size component
-fn gsettings_get_font(schema: &str, key: &str) -> Option<String> {
-    let raw = gsettings_get_raw(schema, key)?;
-    let font = raw.trim_matches('\'');
-    let font = font.rsplit_once(' ').map(|(name, _)| name).unwrap_or(font);
-    if font.is_empty() { None } else { Some(clean_font_name(font)) }
-}
-
-// Get system monospace font via gsettings
-fn font_from_gsettings_monospace() -> Option<String> {
-    gsettings_get_font("org.gnome.desktop.interface", "monospace-font-name")
-}
-
-// Parse font for apps that have a use-system-font toggle in gsettings
-fn font_from_gsettings_app(schema: &str, font_key: &str) -> Option<String> {
-    let use_system = gsettings_get_raw(schema, "use-system-font");
-    match use_system.as_deref() {
-        Some("true") | None => font_from_gsettings_monospace(),
-        _ => gsettings_get_font(schema, font_key).or_else(font_from_gsettings_monospace),
-    }
-}
-
-fn font_from_gnome_console() -> Option<String> {
-    font_from_gsettings_app("org.gnome.Console", "custom-font")
-}
-
-fn font_from_ptyxis() -> Option<String> {
-    font_from_gsettings_app("org.gnome.Ptyxis", "font-name")
-}
-
-// Check if a font name indicates if its a nerd font
+// Whether a font family is a Nerd Font patched font
 pub fn is_nerd_font(font: &str) -> bool {
-    // NF or Nerd Font, this isnt robust because people can set their fonts wrong but its safer than
-    // non nerd users getting garbled outputs.
     let lower = font.to_ascii_lowercase();
-    lower.contains("nerd") || lower.ends_with(" nf")
+    lower.contains("nerd font")
+        || lower.contains("nerdfont")
+        || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "nf" | "nfm" | "nfp"))
 }
 
-// Clean up font name - remove style suffixes, normalize, and beautify for display
-fn clean_font_name(font: &str) -> String {
-    let font = font.trim();
-
-    let lower = font.to_ascii_lowercase();
-    let mut result = if matches!(
-        lower.as_str(),
-        "monospace" | "sans-serif" | "serif" | "mono" | "system-ui"
-    ) {
-        resolve_font_alias(font)
-    } else {
-        font.to_string()
-    };
-
-    // Remove common style suffixes if they appear at the end (case-insensitive)
-    let suffixes: &[&[u8]] = &[
-        b" regular", b" medium", b" bold", b" italic", b" light",
-        b" thin", b" semibold", b" extrabold", b" black",
-    ];
-
-    let lower = result.to_ascii_lowercase();
-    for suffix in suffixes {
-        if lower.as_bytes().ends_with(suffix) {
-            let new_len = result.len() - suffix.len();
-            // Safety: suffix is ASCII so boundary is always valid
-            if result.is_char_boundary(new_len) {
-                result = result[..new_len].to_string();
-            }
-            break;
-        }
+// Shorten a font family for display: drop style suffixes, "Nerd Font" -> "NF"
+pub fn clean_font_name(font: &str) -> String {
+    const STYLES: &[&str] = &[" regular", " medium", " bold", " italic", " light", " thin", " semibold", " extrabold", " black"];
+    let mut name = font.trim().to_string();
+    let lower = name.to_ascii_lowercase();
+    if let Some(s) = STYLES.iter().find(|s| lower.ends_with(**s)) {
+        name.truncate(name.len() - s.len());
     }
-
-    result = result.replace("Nerd Font", "NF");
-
-    if result.len() > 5 && result[result.len() - 5..].eq_ignore_ascii_case(" Mono") {
-        result.truncate(result.len() - 5);
-    }
-
-    result
+    name = name.replace("Nerd Font Mono", "NFM").replace("Nerd Font Propo", "NFP").replace("Nerd Font", "NF");
+    name
 }
 
-// Resolve generic font aliases (monospace, sans-serif, etc.) to actual font names
-fn resolve_font_alias(font: &str) -> String {
-    run_command("fc-match", &[font, "-f", "%{family}"])
-        .unwrap_or_else(|| font.to_string())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nerd_detection() {
+        assert!(is_nerd_font("JetBrainsMono Nerd Font"));
+        assert!(is_nerd_font("Hack NF"));
+        assert!(is_nerd_font("CaskaydiaCove NFM"));
+        assert!(is_nerd_font("FiraCode Nerd Font Propo"));
+        assert!(!is_nerd_font("Adwaita Mono"));
+        assert!(!is_nerd_font("Inconsolata"));
+    }
+
+    #[test]
+    fn cleaning() {
+        assert_eq!(clean_font_name("JetBrainsMono Nerd Font Bold"), "JetBrainsMono NF");
+        assert_eq!(clean_font_name("Hack Nerd Font Mono"), "Hack NFM");
+        assert_eq!(clean_font_name("Source Code Pro"), "Source Code Pro");
+        assert_eq!(strip_font_size("Adwaita Mono 11").as_deref(), Some("Adwaita Mono"));
+        assert_eq!(strip_font_size("Monaco").as_deref(), Some("Monaco"));
+    }
+
+    #[test]
+    fn config_includes() {
+        let dir = std::env::temp_dir().join(format!("zfetch-font-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("ghostty")).unwrap();
+        std::fs::write(dir.join("ghostty/config"), "# x\nfont-family = \"Old\"\nconfig-file = ?theme.conf\n").unwrap();
+        std::fs::write(dir.join("ghostty/theme.conf"), "font-family = Iosevka Nerd Font\n").unwrap();
+        assert_eq!(from_ghostty(&dir).as_deref(), Some("Iosevka Nerd Font"));
+
+        std::fs::create_dir_all(dir.join("kitty")).unwrap();
+        std::fs::write(dir.join("kitty/kitty.conf"), "include fonts.conf\n").unwrap();
+        std::fs::write(dir.join("kitty/fonts.conf"), "font_family      family=\"Fira Code\" style=Retina\n").unwrap();
+        assert_eq!(from_kitty(&dir).as_deref(), Some("Fira Code"));
+
+        std::fs::create_dir_all(dir.join("alacritty")).unwrap();
+        std::fs::write(dir.join("alacritty/alacritty.toml"), "[general]\nimport = [\"f.toml\"]\n").unwrap();
+        std::fs::write(dir.join("alacritty/f.toml"), "[font.normal]\nfamily = \"Hack\"\n").unwrap();
+        assert_eq!(from_alacritty(&dir).as_deref(), Some("Hack"));
+
+        std::fs::create_dir_all(dir.join("foot")).unwrap();
+        std::fs::write(dir.join("foot/foot.ini"), "[main]\nfont = Iosevka:size=11, Noto Emoji\n").unwrap();
+        assert_eq!(from_foot(&dir).as_deref(), Some("Iosevka"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1,65 +1,29 @@
-use std::env;
-use std::fs;
+use std::ffi::CStr;
 
-// Get the current user's full name (from /etc/passwd GECOS field) or username fallback.
-pub fn user() -> String {
-    let username = env::var("USER")
-        .or_else(|_| env::var("LOGNAME"))
-        .unwrap_or_else(|_| whoami_from_proc());
+// The current user's full name (GECOS) or login name, resolved through NSS so that
+// LDAP/systemd-homed users work too, not just /etc/passwd.
+pub fn user() -> Option<String> {
+    let uid = unsafe { libc::getuid() };
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    let mut buf = vec![0 as libc::c_char; 4096];
 
-    if username.is_empty() || username == "unknown" {
-        return "unknown".to_string();
-    }
-
-    if let Some(full_name) = get_full_name_from_passwd(&username) {
-        return full_name;
-    }
-
-    username
-}
-
-fn get_full_name_from_passwd(username: &str) -> Option<String> {
-    let passwd = fs::read_to_string("/etc/passwd").ok()?;
-
-    for line in passwd.lines() {
-        let mut fields = line.splitn(7, ':');
-        let name = fields.next()?;
-        if name != username { continue; }
-        fields.next(); fields.next(); fields.next(); // skip password, uid, gid
-
-        let gecos = fields.next().unwrap_or("").trim();
-        if gecos.is_empty() { return None; }
-
-        let full_name = gecos.split(',').next().unwrap_or("").trim();
-        if full_name.is_empty() { return None; }
-
-        return Some(full_name.to_string());
-    }
-
-    None
-}
-
-fn whoami_from_proc() -> String {
-    if let Ok(status) = fs::read_to_string("/proc/self/status") {
-        for line in status.lines() {
-            if line.starts_with("Uid:") {
-                let uid_str = line.split_whitespace().nth(1).unwrap_or("");
-                if let Ok(uid) = uid_str.parse::<u32>() {
-                    if let Ok(passwd) = fs::read_to_string("/etc/passwd") {
-                        for entry in passwd.lines() {
-                            let mut parts = entry.splitn(7, ':');
-                            let uname = parts.next().unwrap_or("");
-                            parts.next();
-                            let uid_field = parts.next().unwrap_or("");
-                            if uid_field.parse::<u32>().ok() == Some(uid) {
-                                return uname.to_string();
-                            }
-                        }
-                    }
-                }
-                break;
-            }
+    loop {
+        // SAFETY: buffers are valid for the given sizes; result is checked before use
+        let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
+        if rc == libc::ERANGE && buf.len() < 1 << 20 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
         }
+        break;
     }
-    "unknown".to_string()
+
+    if result.is_null() {
+        return std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).ok().filter(|u| !u.is_empty());
+    }
+
+    // SAFETY: getpwuid_r succeeded, so the string pointers are valid NUL-terminated strings in buf
+    let cstr = |p: *const libc::c_char| (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
+    let full_name = cstr(pwd.pw_gecos).and_then(|g| g.split(',').next().map(|s| s.trim().to_string())).filter(|n| !n.is_empty());
+    full_name.or_else(|| cstr(pwd.pw_name))
 }
