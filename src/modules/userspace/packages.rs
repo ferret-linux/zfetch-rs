@@ -40,7 +40,8 @@ pub fn packages() -> Option<String> {
     let managers: Vec<_> = managers().into_iter().filter(|(_, _, marker, _)| marker.exists()).collect();
 
     let counts: Vec<Option<usize>> = std::thread::scope(|s| {
-        let handles: Vec<_> = managers.iter().map(|(_, _, _, count)| s.spawn(*count)).collect();
+        let handles: Vec<_> =
+            managers.iter().map(|(_, label, _, count)| s.spawn(move || crate::dostuff::timed(label, *count))).collect();
         handles.into_iter().map(|h| h.join().ok().flatten()).collect()
     });
 

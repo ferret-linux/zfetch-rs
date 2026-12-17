@@ -62,13 +62,13 @@ fn main() {
 
     cache::set_force_refresh(args.refresh);
 
-    let config = configloader::load_config();
+    let config = dostuff::timed("config", configloader::load_config);
     visuals::colorcontrol::set_colors(config.colors);
     visuals::renderer::set_box_styles(config.box_style, config.border_line_style);
     helpers::set_nerd_font_override(config.nerd_fonts);
 
-    let (core, hardware, userspace) = dostuff::load_sections(&config);
-    cache::flush();
+    let (core, hardware, userspace) = dostuff::timed("all modules", || dostuff::load_sections(&config));
+    dostuff::timed("cache flush", cache::flush);
 
     let sections: Vec<_> = [core, hardware, userspace].into_iter().filter(|s| !s.lines.is_empty()).collect();
 
@@ -94,7 +94,9 @@ fn main() {
     };
     let art = modules::ascii::select_art(config.custom_art.as_deref(), &os_art, modules::core::os_release());
 
-    let output = visuals::renderer::draw_layout(&art.wide, &art.narrow, &sections, art.small.as_deref(), art_right);
+    let output = dostuff::timed("render", || {
+        visuals::renderer::draw_layout(&art.wide, &art.narrow, &sections, art.small.as_deref(), art_right)
+    });
     let mut out = std::io::stdout().lock();
     // A closed pipe (e.g. `zfetch | head`) is not an error worth reporting
     let _ = out.write_all(output.as_bytes()).and_then(|_| out.flush());
