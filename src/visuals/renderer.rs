@@ -143,11 +143,22 @@ fn row_width(key: &str, value: &str) -> usize {
     visible_len(key) + sep + visible_len(value)
 }
 
+// Extra spaces after each row's key so that the bars in a section (Memory, Storage, Battery)
+// start in the same column even though their keys differ in length
+fn bar_pads(s: &Section) -> Vec<usize> {
+    let is_bar = |(k, v): &(String, String)| !is_tree_branch(k) && crate::helpers::starts_with_bar(v);
+    let widest = s.lines.iter().filter(|r| is_bar(r)).map(|(k, _)| visible_len(k)).max().unwrap_or(0);
+    s.lines.iter().map(|r| if is_bar(r) { widest - visible_len(&r.0) } else { 0 }).collect()
+}
+
 // (widest row or title, total height including borders) of the sections
 pub fn sections_size(sections: &[Section]) -> (usize, usize) {
     let width = sections
         .iter()
-        .flat_map(|s| std::iter::once(s.title.width() + 2).chain(s.lines.iter().map(|(k, v)| row_width(k, v))))
+        .flat_map(|s| {
+            let rows = s.lines.iter().zip(bar_pads(s)).map(|((k, v), pad)| row_width(k, v) + pad);
+            std::iter::once(s.title.width() + 2).chain(rows)
+        })
         .max()
         .unwrap_or(0);
     let height = sections.iter().map(|s| s.lines.len() + 2).sum();
@@ -217,13 +228,14 @@ fn build_sections_fitted(sections: &[Section], target_width: Option<usize>, max_
         let rows: Vec<String> = s
             .lines
             .iter()
-            .map(|(k, v)| {
+            .zip(bar_pads(s))
+            .map(|((k, v), pad)| {
                 let key_part = if v.is_empty() {
                     format!("{}:", color_key(k))
                 } else if is_tree_branch(k) {
                     format!("{} ", color_key(k))
                 } else {
-                    format!("{}: ", color_key(k))
+                    format!("{}: {}", color_key(k), " ".repeat(pad))
                 };
                 let room = inner_w.saturating_sub(visible_len(&key_part));
                 let value = if visible_len(v) > room { truncate_to_width(v, room) } else { v.clone() };
@@ -306,6 +318,29 @@ pub fn draw_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bars_line_up_within_a_section() {
+        let bar = crate::helpers::create_bar_ascii(50.0);
+        let s = Section::new(
+            "Hardware",
+            vec![
+                ("CPU".into(), "x".into()),
+                ("Memory".into(), format!("{bar} 1/2")),
+                ("Storage".into(), format!("{bar} 3/4")),
+                ("Battery".into(), format!("{bar} 50%")),
+            ],
+        );
+        assert_eq!(bar_pads(&s), vec![0, 1, 0, 0]);
+        let lines: Vec<String> =
+            build_sections_lines(std::slice::from_ref(&s), None).iter().map(|l| strip_sgr(l)).collect();
+        let cols: Vec<usize> = lines.iter().filter_map(|l| l.find('🬋')).collect();
+        assert_eq!(cols.len(), 3);
+        assert!(cols.iter().all(|&c| c == cols[0]), "{lines:#?}");
+        // Width accounting includes the padding, so the box fits its widest row
+        let (w, _) = sections_size(std::slice::from_ref(&s));
+        assert!(lines.iter().all(|l| visible_len(l) <= w + 4));
+    }
 
     #[test]
     fn strip_sgr_keeps_text_and_other_escapes() {

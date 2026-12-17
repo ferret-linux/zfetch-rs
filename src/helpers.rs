@@ -138,6 +138,11 @@ pub fn create_bar_pretty(usage_percent: f64) -> String {
 }
 
 // 10-segment bar drawn with plain Unicode
+// Whether `value` starts with a bar from create_bar (used to line bars up across rows)
+pub fn starts_with_bar(value: &str) -> bool {
+    value.chars().next().is_some_and(|c| ('\u{ee00}'..='\u{ee05}').contains(&c) || c == '🬋' || c == '═')
+}
+
 pub fn create_bar_ascii(usage_percent: f64) -> String {
     let filled = filled_blocks(usage_percent);
     let mut bar = "🬋".repeat(filled);
