@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item, Table, Value};
 
-use crate::configloader::{Config, DEFAULT_CONFIG, OsArtSetting, config_file_path};
+use crate::configloader::{Config, DEFAULT_CONFIG, config_file_path};
 use crate::prettyconfig::navigation::App;
 
 fn table<'a>(doc: &'a mut DocumentMut, name: &str) -> &'a mut Table {
@@ -52,16 +52,11 @@ pub fn apply(doc: &mut DocumentMut, cfg: &Config) {
     let def = Config::default();
 
     let d = table(doc, "display");
-    let os_art = match &cfg.os_art {
-        OsArtSetting::Disabled => "off".to_string(),
-        OsArtSetting::Auto => "auto".to_string(),
-        OsArtSetting::Specific(name) => name.clone(),
-    };
-    set(d, "os_art", os_art, cfg.os_art == def.os_art);
-    let custom = cfg.custom_art.as_deref().map(collapse_home).unwrap_or_default();
-    set(d, "custom_art", custom, cfg.custom_art.is_none());
+    set(d, "logo", cfg.logo.as_str(), cfg.logo == def.logo);
+    set(d, "logo_name", cfg.logo_name.as_str(), cfg.logo_name == def.logo_name || !cfg.logo.has_names());
+    let art_file = cfg.art_file.as_deref().map(collapse_home).unwrap_or_default();
+    set(d, "art_file", art_file, cfg.art_file.is_none());
     set(d, "art_position", cfg.art_position.as_str(), cfg.art_position == def.art_position);
-    set(d, "image", cfg.image, cfg.image == def.image);
     let image_path = cfg.image_path.as_deref().map(collapse_home).unwrap_or_default();
     set(d, "image_path", image_path, cfg.image_path.is_none());
     set(d, "nerd_fonts", cfg.nerd_fonts.as_str(), cfg.nerd_fonts == def.nerd_fonts);
@@ -146,8 +141,9 @@ mod tests {
     fn changed() -> Config {
         let mut cfg = Config { theme: ThemePreset::Nord, box_style: BoxStyle::Square, ..Config::default() };
         cfg.colors = ColorConfig::from_theme(cfg.theme);
-        cfg.os_art = OsArtSetting::Specific("arch".into());
-        cfg.custom_art = Some(PathBuf::from("/opt/art.txt"));
+        cfg.logo = crate::configloader::LogoKind::Wm;
+        cfg.logo_name = "hyprland".into();
+        cfg.art_file = Some(PathBuf::from("/opt/art.txt"));
         cfg.hardware.battery = false;
         cfg.hardware.gpu_display = GpuDisplayMode::Both;
         cfg.userspace.editor = false;

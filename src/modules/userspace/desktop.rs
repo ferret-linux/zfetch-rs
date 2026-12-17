@@ -175,6 +175,12 @@ pub fn wm() -> Option<String> {
     desktop().wm.clone()
 }
 
+// Desktop environment from XDG_CURRENT_DESKTOP (no process scan), e.g. "GNOME Shell", "Plasma"
+pub fn desktop_environment() -> Option<&'static str> {
+    let desktops = std::env::var("XDG_CURRENT_DESKTOP").ok()?;
+    desktops.split(':').find_map(known_desktop).map(|(_, de)| de)
+}
+
 // Desktop shell or bar
 pub fn ui() -> Option<String> {
     desktop().ui.clone()

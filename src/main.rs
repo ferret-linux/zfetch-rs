@@ -14,23 +14,39 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use clap::{ArgAction, Parser};
-use configloader::{ArtPosition, OsArtSetting};
+use configloader::{ArtPosition, LogoKind};
 
 /// A beautiful, fast system info fetcher
 #[derive(Parser)]
 #[command(name = "zfetch", version, disable_version_flag = true)]
 struct Args {
-    /// Show distro art: auto-detect, or force a specific one (e.g. --os arch)
-    #[arg(short = 'o', long = "os", num_args = 0..=1, default_missing_value = "auto", value_name = "DISTRO")]
-    os_art: Option<String>,
+    /// Show a distro logo: detected, or a specific one (e.g. --os arch)
+    #[arg(short = 'o', long = "os", num_args = 0..=1, default_missing_value = "auto", value_name = "DISTRO", group = "art")]
+    os: Option<String>,
+
+    /// Show a window manager logo: detected, or a specific one (e.g. --wm hyprland)
+    #[arg(long = "wm", num_args = 0..=1, default_missing_value = "auto", value_name = "WM", group = "art")]
+    wm: Option<String>,
+
+    /// Show a desktop environment logo: detected, or a specific one (e.g. --de gnome)
+    #[arg(long = "de", num_args = 0..=1, default_missing_value = "auto", value_name = "DE", group = "art")]
+    de: Option<String>,
+
+    /// Play a built-in animation (kitty, ghostty); optional name, see --list-logos
+    #[arg(short = 'a', long = "animation", num_args = 0..=1, default_missing_value = "auto", value_name = "NAME", group = "art")]
+    animation: Option<String>,
 
     /// Re-detect cached values (GPU, shell version, WM/desktop shell, font, package counts)
     #[arg(short = 'r', long = "refresh")]
     refresh: bool,
 
-    /// Show an image instead of ASCII art (Kitty graphics protocol); optional path
-    #[arg(short = 'i', long = "image", num_args = 0..=1, default_missing_value = "", value_name = "PATH")]
+    /// Show an image or GIF instead of ASCII art (Kitty graphics protocol); optional path
+    #[arg(short = 'i', long = "image", num_args = 0..=1, default_missing_value = "", value_name = "PATH", group = "art")]
     image: Option<String>,
+
+    /// List the names accepted for each logo kind and animation
+    #[arg(long = "list-logos")]
+    list_logos: bool,
 
     /// Open the interactive config editor
     #[arg(short = 'c', long = "config")]
@@ -50,6 +66,14 @@ fn main() {
 
     if args.print_config {
         print!("{}", configloader::DEFAULT_CONFIG);
+        return;
+    }
+
+    if args.list_logos {
+        for kind in LogoKind::ALL.into_iter().filter(|k| k.has_names() && *k != LogoKind::De) {
+            let label = if kind == LogoKind::Wm { "wm / de" } else { kind.as_str() };
+            println!("{label}: {}", modules::ascii::logo_names(kind).join(", "));
+        }
         return;
     }
 
@@ -75,25 +99,36 @@ fn main() {
 
     let art_right = config.art_position == ArtPosition::Right;
 
-    let image_arg = args.image.as_deref();
-    if image_arg.is_some() || config.image {
+    // What to draw: a command-line choice wins over the config
+    let (kind, name) = match (&args.os, &args.wm, &args.de, &args.animation, &args.image) {
+        (Some(n), ..) => (LogoKind::Distro, n.to_ascii_lowercase()),
+        (_, Some(n), ..) => (LogoKind::Wm, n.to_ascii_lowercase()),
+        (_, _, Some(n), ..) => (LogoKind::De, n.to_ascii_lowercase()),
+        (.., Some(n), _) => (LogoKind::Animation, n.to_ascii_lowercase()),
+        (.., Some(_)) => (LogoKind::Image, String::new()),
+        _ => (config.logo, config.logo_name.clone()),
+    };
+
+    if matches!(kind, LogoKind::Animation | LogoKind::Image) {
         // An explicit CLI path wins; otherwise the configured path; otherwise the built-in image
-        let image_path: Option<PathBuf> = match image_arg {
+        let image_path: Option<PathBuf> = match args.image.as_deref() {
             Some(p) if !p.is_empty() => Some(configloader::expand_home_path(p)),
             _ => config.image_path.clone(),
         };
-        if modules::image::terminal_supports_kitty_graphics() {
-            visuals::imagerender::draw_image_layout(&sections, image_path.as_deref(), art_right);
+        let source = match (kind, &image_path) {
+            (LogoKind::Animation, _) => modules::image::Source::Animation(&name),
+            (_, Some(path)) => modules::image::Source::File(path),
+            _ => modules::image::Source::Builtin,
+        };
+        if modules::image::source_supported(&source) {
+            visuals::imagerender::draw_image_layout(&sections, &source, art_right);
             return;
         }
-        eprintln!("zfetch: this terminal does not support the Kitty graphics protocol, showing ASCII art");
+        let what = if kind == LogoKind::Animation { "play animations" } else { "show images" };
+        eprintln!("zfetch: this terminal can't {what} (Kitty graphics protocol), showing the distro logo");
     }
 
-    let os_art = match args.os_art {
-        Some(name) => name.parse().unwrap_or(OsArtSetting::Auto),
-        None => config.os_art.clone(),
-    };
-    let art = modules::ascii::select_art(config.custom_art.as_deref(), &os_art, modules::core::os_release());
+    let art = modules::ascii::select_art(kind, &name, config.art_file.as_deref(), modules::core::os_release());
 
     let mut output = dostuff::timed("render", || {
         visuals::renderer::draw_layout(&art.wide, &art.narrow, &sections, art.small.as_deref(), art_right)

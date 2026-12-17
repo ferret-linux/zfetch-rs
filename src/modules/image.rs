@@ -142,6 +142,67 @@ fn clear_rect(canvas: &mut [u8], canvas_w: usize, canvas_h: usize, f: &gif::Fram
     }
 }
 
+// Zlib-compressed RGBA frames (w x h) as a Kitty protocol animation: frame 1 is transmitted
+// and placed in the cols x rows box, the rest are added with their delays, then the terminal
+// is told to play it `loops` times (Kitty's v: 1 = forever). The terminal runs it by itself.
+fn write_animation(
+    out: &mut Vec<u8>,
+    frames: &[Vec<u8>],
+    delays: &[u32],
+    loops: u32,
+    (w, h): (u32, u32),
+    cols: u16,
+    rows: u16,
+) {
+    let id = animation_id();
+    write_chunked(out, &format!("a=T,i={id},f=32,o=z,s={w},v={h},c={cols},r={rows}"), &frames[0]);
+    let _ = write!(out, "\x1b_Ga=a,i={id},r=1,z={},q=2\x1b\\", delays[0]);
+    for (data, delay) in frames.iter().zip(delays).skip(1) {
+        // X=1: replace the canvas instead of blending (frames are complete)
+        write_chunked(out, &format!("a=f,i={id},f=32,o=z,s={w},v={h},X=1,z={delay}"), data);
+    }
+    // s=3: run the animation
+    let _ = write!(out, "\x1b_Ga=a,i={id},s=3,v={loops},q=2\x1b\\");
+}
+
+// A built-in animation, drawn at the size it is shown and compressed in parallel
+fn builtin_animation(out: &mut Vec<u8>, name: &str, cols: u16, rows: u16) -> Result<(), String> {
+    use crate::modules::animation;
+    let (box_w, box_h) = target_pixels(u32::MAX, u32::MAX, cols, rows);
+    // Square; the terminal scales it up smoothly, so past ~200px the upload only grows
+    let size = box_w.min(box_h).min(200);
+    let frames = crate::dostuff::timed("animation: draw", || {
+        animation::render(name, size, crate::visuals::colorcontrol::art_rgb())
+    })
+    .ok_or_else(|| format!("no animation `{name}`, available: {}", animation::NAMES.join(", ")))?;
+    let encoded: Vec<Vec<u8>> = crate::dostuff::timed("animation: compress", || {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = frames
+                .chunks(frames.len().div_ceil(8))
+                .map(|part| s.spawn(move || part.iter().map(|f| zlib(f)).collect::<Vec<_>>()))
+                .collect();
+            handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        })
+    });
+    let delays = vec![animation::DELAY_MS; encoded.len()];
+    write_animation(out, &encoded, &delays, 1, (size, size), cols, rows);
+    Ok(())
+}
+
+// What to draw in the image box
+pub enum Source<'a> {
+    // The zfetch image built into the binary
+    Builtin,
+    File(&'a Path),
+    // A built-in animation by name; "auto" is the first one
+    Animation(&'a str),
+}
+
+// Whether `source` needs a terminal that plays animations to look right
+pub fn source_supported(source: &Source) -> bool {
+    terminal_supports_kitty_graphics() && (!matches!(source, Source::Animation(_)) || plays_animations())
+}
+
 // An animated GIF as a Kitty protocol animation: the first frame is transmitted and placed,
 // the rest are added as frames with their delays, then the terminal is told to play it.
 // The terminal runs the animation by itself; zfetch is done once this is written.
@@ -243,26 +304,26 @@ fn gif_animation(out: &mut Vec<u8>, data: &[u8], cols: u16, rows: u16) -> Result
         })
     });
 
-    // 4. Kitty protocol: transmit + place frame 1, set its delay, add the rest, play
-    let id = animation_id();
-    write_chunked(out, &format!("a=T,i={id},f=32,o=z,s={w},v={h},c={cols},r={rows}"), &encoded[0]);
-    let _ = write!(out, "\x1b_Ga=a,i={id},r=1,z={},q=2\x1b\\", gif_delay_ms(frames[0].delay));
-    for (f, data) in frames.iter().zip(&encoded).skip(1) {
-        // X=1: replace the canvas instead of blending (frames are already composited)
-        write_chunked(out, &format!("a=f,i={id},f=32,o=z,s={w},v={h},X=1,z={}", gif_delay_ms(f.delay)), data);
-    }
-    // s=3: run the animation
-    let _ = write!(out, "\x1b_Ga=a,i={id},s=3,v={loops},q=2\x1b\\");
+    // 4. Kitty protocol
+    let delays: Vec<u32> = frames.iter().map(|f| gif_delay_ms(f.delay)).collect();
+    write_animation(out, &encoded, &delays, loops, (w, h), cols, rows);
     Ok(Some(()))
 }
 
-// Escape sequences that draw the image (or the built-in one) in a cols x rows cell box
-// at the cursor position.
-pub fn render(path: Option<&Path>, cols: u16, rows: u16) -> Result<Vec<u8>, String> {
+// Escape sequences that draw `source` in a cols x rows cell box at the cursor position.
+pub fn render(source: &Source, cols: u16, rows: u16) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
-    let Some(path) = path else {
-        png_inline(&mut out, DEFAULT_IMAGE, cols, rows);
-        return Ok(out);
+    let path = match *source {
+        Source::Builtin => {
+            png_inline(&mut out, DEFAULT_IMAGE, cols, rows);
+            return Ok(out);
+        }
+        Source::Animation(name) => {
+            let name = if name.eq_ignore_ascii_case("auto") { crate::modules::animation::NAMES[0] } else { name };
+            builtin_animation(&mut out, &name.to_ascii_lowercase(), cols, rows)?;
+            return Ok(out);
+        }
+        Source::File(path) => path,
     };
 
     let abs = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;

@@ -4,6 +4,7 @@
 use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
 use ratatui::layout::Rect;
 
+use crate::configloader::LogoKind;
 use crate::prettyconfig::helpers::{next_theme, prev_theme};
 use crate::prettyconfig::navigation::{App, FocusArea};
 use crate::prettyconfig::save;
@@ -101,18 +102,15 @@ impl App {
                 }
                 _ => {}
             },
-            FocusArea::Art => {
-                let builtin = !self.image && self.custom_art.is_none();
-                match self.index {
-                    0 => self.cycle_art_mode_prev(),
-                    1 if builtin => self.cycle_os_art_prev(),
-                    2 => {
-                        self.cycle_art_position();
-                        self.update_preview();
-                    }
-                    _ => {}
+            FocusArea::Art => match self.index {
+                0 => self.cycle_logo(-1),
+                1 => self.cycle_logo_name(-1),
+                2 => {
+                    self.cycle_art_position();
+                    self.update_preview();
                 }
-            }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -146,18 +144,15 @@ impl App {
                 }
                 _ => {}
             },
-            FocusArea::Art => {
-                let builtin = !self.image && self.custom_art.is_none();
-                match self.index {
-                    0 => self.cycle_art_mode_next(),
-                    1 if builtin => self.cycle_os_art_next(),
-                    2 => {
-                        self.cycle_art_position();
-                        self.update_preview();
-                    }
-                    _ => {}
+            FocusArea::Art => match self.index {
+                0 => self.cycle_logo(1),
+                1 => self.cycle_logo_name(1),
+                2 => {
+                    self.cycle_art_position();
+                    self.update_preview();
                 }
-            }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -192,16 +187,15 @@ impl App {
                 _ => {}
             },
             FocusArea::Art => {
-                let builtin = !self.image && self.custom_art.is_none();
                 match self.index {
-                    0 => self.cycle_art_mode_next(),
-                    1 if builtin => self.cycle_os_art_next(),
-                    1 => {
-                        // Source row — open editor with current path
-                        let initial = if self.image {
+                    0 => self.cycle_logo(1),
+                    1 if self.logo.has_names() => self.cycle_logo_name(1),
+                    1 if matches!(self.logo, LogoKind::File | LogoKind::Image) => {
+                        // Path row: edit the current path
+                        let initial = if self.logo == LogoKind::Image {
                             self.image_path.clone().unwrap_or_default()
                         } else {
-                            self.custom_art.clone().unwrap_or_default()
+                            self.art_file.clone().unwrap_or_default()
                         };
                         self.start_editing(initial);
                     }

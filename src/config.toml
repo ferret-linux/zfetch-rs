@@ -3,15 +3,22 @@
 # Unknown keys or invalid values are reported and the whole file is ignored.
 
 [display]
-# Logo: "off" (zfetch logo), "auto" (detected distro), or a distro name such as "arch"
-# os_art = "off"
-# Custom ASCII art file; overrides the logo. Use {0}..{7} as color placeholders.
-# custom_art = "~/.config/zfetch/art.txt"
+# What to show beside the info:
+#   "zfetch"     the zfetch logo
+#   "distro"     a distro logo        "wm"    a window manager logo     "de"    a desktop environment logo
+#   "animation"  a built-in animation (Kitty graphics terminals: kitty, ghostty)
+#   "file"       your own ASCII art (art_file)
+#   "image"      an image or GIF (image_path; Kitty graphics terminals)
+# logo = "zfetch"
+# For distro / wm / de: "auto" (detected) or a name, e.g. "arch", "hyprland", "gnome".
+# For animation: which one. `zfetch --list-logos` shows every name.
+# logo_name = "auto"
+# ASCII art file for logo = "file"; use {0}..{7} as color placeholders
+# art_file = "~/.config/zfetch/art.txt"
+# Image for logo = "image" (PNG, JPEG or GIF); without it the built-in zfetch image is shown
+# image_path = "~/.config/zfetch/image.png"
 # Side of the art/image: "left" or "right"
 # art_position = "left"
-# Show an image instead of ASCII art (Kitty graphics protocol: kitty, ghostty, wezterm, konsole)
-# image = false
-# image_path = "~/.config/zfetch/image.png"
 # Nerd Font icons: "auto" (detect from the terminal font), "on" or "off"
 # nerd_fonts = "auto"
 # Box corners: "rounded" or "square"

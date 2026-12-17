@@ -1,13 +1,13 @@
 // Image layout: draws an empty box next to (or above) the sections, then places the image
 // inside it with the Kitty graphics protocol. Everything is written in one go.
 
+use crate::modules::image::Source;
 use std::io::Write;
-use std::path::Path;
 
 use crate::visuals::renderer::{Section, build_box, build_sections_lines, join_side_by_side, sections_size};
 use crate::visuals::terminalsize::get_terminal_size;
 
-pub fn draw_image_layout(sections: &[Section], image_path: Option<&Path>, art_right: bool) {
+pub fn draw_image_layout(sections: &[Section], source: &Source, art_right: bool) {
     let (term_w, term_h) = get_terminal_size();
     let (content_w, total_h) = sections_size(sections);
     let sections_box_w = content_w + 4;
@@ -43,7 +43,7 @@ pub fn draw_image_layout(sections: &[Section], image_path: Option<&Path>, art_ri
         col_offset = 2;
     }
 
-    let image = match crate::modules::image::render(image_path, cols as u16, rows as u16) {
+    let image = match crate::modules::image::render(source, cols as u16, rows as u16) {
         Ok(img) => Some((img, lines.len() - 1, col_offset)),
         Err(e) => {
             eprintln!("zfetch: {e}");

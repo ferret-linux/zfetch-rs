@@ -2,8 +2,8 @@
 // Contains FocusArea enum, App struct, and navigation methods
 
 use crate::configloader::{
-    ArtPosition, BorderLineStyle, BoxStyle, Config, CoreToggles, GpuDisplayMode, HardwareToggles, NerdFontSetting,
-    OsArtSetting, ThemePreset, UserspaceToggles,
+    ArtPosition, BorderLineStyle, BoxStyle, Config, CoreToggles, GpuDisplayMode, HardwareToggles, LogoKind,
+    NerdFontSetting, ThemePreset, UserspaceToggles,
 };
 use crate::dostuff;
 use crate::modules::ascii;
@@ -61,9 +61,9 @@ pub struct App {
     // Config values
     pub theme: ThemePreset,
     pub nerd_fonts: NerdFontSetting,
-    pub os_art: OsArtSetting,
-    pub custom_art: Option<String>,
-    pub image: bool,
+    pub logo: LogoKind,
+    pub logo_name: String,
+    pub art_file: Option<String>,
     pub image_path: Option<String>,
     pub box_style: BoxStyle,
     pub border_line_style: BorderLineStyle,
@@ -116,12 +116,12 @@ impl App {
         let path =
             |p: &Option<String>| p.as_deref().filter(|p| !p.is_empty()).map(crate::configloader::expand_home_path);
         Config {
-            os_art: self.os_art.clone(),
+            logo: self.logo,
+            logo_name: self.logo_name.clone(),
             art_position: self.art_position,
             theme: self.theme,
             colors: crate::configloader::ColorConfig::from_theme(self.theme),
-            custom_art: path(&self.custom_art),
-            image: self.image,
+            art_file: path(&self.art_file),
             image_path: path(&self.image_path),
             nerd_fonts: self.nerd_fonts,
             box_style: self.box_style,
@@ -146,9 +146,9 @@ impl App {
         let mut app = Self {
             theme,
             nerd_fonts: config.nerd_fonts,
-            os_art: config.os_art.clone(),
-            custom_art: config.custom_art.as_ref().map(|p| p.display().to_string()),
-            image: config.image,
+            logo: config.logo,
+            logo_name: config.logo_name.clone(),
+            art_file: config.art_file.as_ref().map(|p| p.display().to_string()),
             image_path: config.image_path.as_ref().map(|p| p.display().to_string()),
             box_style: config.box_style,
             border_line_style: config.border_line_style,
@@ -191,8 +191,8 @@ impl App {
     }
 
     pub fn get_art_for_preview(&self) -> (Vec<String>, Vec<String>, Option<Vec<String>>) {
-        let custom = self.custom_art.as_deref().filter(|p| !p.is_empty()).map(crate::configloader::expand_home_path);
-        let art = ascii::select_art(custom.as_deref(), &self.os_art, crate::modules::core::os_release());
+        let file = self.art_file.as_deref().filter(|p| !p.is_empty()).map(crate::configloader::expand_home_path);
+        let art = ascii::select_art(self.logo, &self.logo_name, file.as_deref(), crate::modules::core::os_release());
         (art.wide, art.narrow, art.small)
     }
 
@@ -281,50 +281,24 @@ impl App {
         self.reload_sections_for_gpu_display();
     }
 
-    pub fn cycle_os_art_next(&mut self) {
-        self.os_art = match &self.os_art {
-            OsArtSetting::Disabled => OsArtSetting::Auto,
-            OsArtSetting::Auto => OsArtSetting::Disabled,
-            OsArtSetting::Specific(_) => OsArtSetting::Disabled,
-        };
+    // Logo kind: zfetch -> distro -> wm -> de -> animation -> file -> image (step = +1 / -1)
+    pub fn cycle_logo(&mut self, step: isize) {
+        let all = LogoKind::ALL;
+        let i = all.iter().position(|&k| k == self.logo).unwrap_or(0) as isize;
+        self.logo = all[(i + step).rem_euclid(all.len() as isize) as usize];
+        self.logo_name = "auto".into();
         self.update_preview();
     }
 
-    pub fn cycle_os_art_prev(&mut self) {
-        self.os_art = match &self.os_art {
-            OsArtSetting::Disabled => OsArtSetting::Auto,
-            OsArtSetting::Auto => OsArtSetting::Disabled,
-            OsArtSetting::Specific(_) => OsArtSetting::Auto,
-        };
-        self.update_preview();
-    }
-
-    pub fn cycle_art_mode_next(&mut self) {
-        // Cycle: Built-in → Custom Art → Image → Built-in
-        if self.image {
-            // Image → Built-in
-            self.image = false;
-            self.custom_art = None;
-        } else if self.custom_art.is_some() {
-            // Custom Art → Image
-            self.image = true;
-        } else {
-            // Built-in → Custom Art (start with empty path)
-            self.custom_art = Some(String::new());
+    // Name for the current kind: "auto", then every built-in one (step = +1 / -1)
+    pub fn cycle_logo_name(&mut self, step: isize) {
+        if !self.logo.has_names() {
+            return;
         }
-        self.update_preview();
-    }
-
-    pub fn cycle_art_mode_prev(&mut self) {
-        // Cycle: Built-in → Image → Custom Art → Built-in
-        if self.image {
-            self.image = false;
-            self.custom_art = Some(String::new());
-        } else if self.custom_art.is_some() {
-            self.custom_art = None;
-        } else {
-            self.image = true;
-        }
+        let mut names = vec!["auto"];
+        names.extend(ascii::logo_names(self.logo));
+        let i = names.iter().position(|n| *n == self.logo_name).unwrap_or(0) as isize;
+        self.logo_name = names[(i + step).rem_euclid(names.len() as isize) as usize].to_string();
         self.update_preview();
     }
 
@@ -398,12 +372,12 @@ impl App {
         let value = if self.edit_buffer.is_empty() { None } else { Some(self.edit_buffer.clone()) };
 
         match self.focus {
-            // Source is always index 1 when visible (only shown for Custom Art or Image)
+            // Row 1 is a path editor for the file and image kinds
             FocusArea::Art if self.index == 1 => {
-                if self.image {
+                if self.logo == LogoKind::Image {
                     self.image_path = value;
                 } else {
-                    self.custom_art = value;
+                    self.art_file = value;
                 }
                 self.update_preview();
             }

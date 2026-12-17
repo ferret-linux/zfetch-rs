@@ -1,3 +1,4 @@
+pub mod animation;
 pub mod ascii;
 pub mod core;
 pub mod font;

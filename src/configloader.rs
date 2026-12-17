@@ -60,24 +60,49 @@ macro_rules! enum_from_str {
 }
 pub(crate) use enum_from_str;
 
-// Which logo to show: the zfetch logo, the detected distro's logo, or a specific one.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub enum OsArtSetting {
+// What to show beside the info: a logo (zfetch's, a distro's, a window manager's or a desktop
+// environment's), a built-in animation, an ASCII art file, or an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogoKind {
     #[default]
-    Disabled,
-    Auto,
-    Specific(String),
+    Zfetch,
+    Distro,
+    Wm,
+    De,
+    Animation,
+    File,
+    Image,
 }
 
-impl FromStr for OsArtSetting {
-    type Err = InvalidValue;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s.to_ascii_lowercase().as_str() {
-            "auto" => Self::Auto,
-            "off" | "zfetch" => Self::Disabled,
-            "" => return Err(InvalidValue { value: s.into(), expected: "\"auto\", \"off\" or a distro name" }),
-            _ => Self::Specific(s.to_string()),
-        })
+enum_from_str!(LogoKind, "\"zfetch\", \"distro\", \"wm\", \"de\", \"animation\", \"file\" or \"image\"", {
+    "zfetch" => Self::Zfetch,
+    "distro" | "os" => Self::Distro,
+    "wm" => Self::Wm,
+    "de" | "desktop" => Self::De,
+    "animation" => Self::Animation,
+    "file" => Self::File,
+    "image" => Self::Image,
+});
+
+impl LogoKind {
+    pub const ALL: [LogoKind; 7] =
+        [Self::Zfetch, Self::Distro, Self::Wm, Self::De, Self::Animation, Self::File, Self::Image];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Zfetch => "zfetch",
+            Self::Distro => "distro",
+            Self::Wm => "wm",
+            Self::De => "de",
+            Self::Animation => "animation",
+            Self::File => "file",
+            Self::Image => "image",
+        }
+    }
+
+    // Kinds that pick from built-in names (logo_name)
+    pub fn has_names(self) -> bool {
+        matches!(self, Self::Distro | Self::Wm | Self::De | Self::Animation)
     }
 }
 
@@ -283,7 +308,7 @@ impl BorderLineStyle {
 }
 
 deserialize_via_from_str!(
-    OsArtSetting,
+    LogoKind,
     ThemeColor,
     NerdFontSetting,
     ArtPosition,
@@ -373,14 +398,15 @@ impl Default for UserspaceToggles {
 }
 
 // Resolved runtime configuration
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    pub os_art: OsArtSetting,
+    pub logo: LogoKind,
+    // For distro/wm/de/animation: "auto" (detected; for animations the first one) or a name
+    pub logo_name: String,
     pub art_position: ArtPosition,
     pub theme: ThemePreset,
     pub colors: ColorConfig,
-    pub custom_art: Option<PathBuf>,
-    pub image: bool,
+    pub art_file: Option<PathBuf>,
     pub image_path: Option<PathBuf>,
     pub nerd_fonts: NerdFontSetting,
     pub box_style: BoxStyle,
@@ -388,6 +414,26 @@ pub struct Config {
     pub core: CoreToggles,
     pub hardware: HardwareToggles,
     pub userspace: UserspaceToggles,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            logo: LogoKind::default(),
+            logo_name: "auto".into(),
+            art_position: ArtPosition::default(),
+            theme: ThemePreset::default(),
+            colors: ColorConfig::default(),
+            art_file: None,
+            image_path: None,
+            nerd_fonts: NerdFontSetting::default(),
+            box_style: BoxStyle::default(),
+            border_line_style: BorderLineStyle::default(),
+            core: CoreToggles::default(),
+            hardware: HardwareToggles::default(),
+            userspace: UserspaceToggles::default(),
+        }
+    }
 }
 
 // ---- On-disk file model ----
@@ -405,10 +451,10 @@ struct FileConfig {
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct FileDisplay {
-    os_art: OsArtSetting,
-    custom_art: Option<String>,
+    logo: LogoKind,
+    logo_name: Option<String>,
+    art_file: Option<String>,
     art_position: ArtPosition,
-    image: bool,
     image_path: Option<String>,
     nerd_fonts: NerdFontSetting,
     box_style: BoxStyle,
@@ -446,12 +492,16 @@ impl FileConfig {
 
         let path = |p: Option<String>| p.filter(|s| !s.is_empty()).map(|s| expand_home_path(&s));
         Ok(Config {
-            os_art: d.os_art,
+            logo: d.logo,
+            logo_name: d
+                .logo_name
+                .map(|n| n.trim().to_ascii_lowercase())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "auto".into()),
             art_position: d.art_position,
             theme: c.theme,
             colors,
-            custom_art: path(d.custom_art),
-            image: d.image,
+            art_file: path(d.art_file),
             image_path: path(d.image_path),
             nerd_fonts: d.nerd_fonts,
             box_style: d.box_style,
@@ -552,10 +602,15 @@ mod tests {
     }
 
     #[test]
-    fn os_art() {
-        assert_eq!(parse_config("[display]\nos_art = \"auto\"").unwrap().os_art, OsArtSetting::Auto);
-        assert_eq!(parse_config("[display]\nos_art = \"off\"").unwrap().os_art, OsArtSetting::Disabled);
-        assert_eq!(parse_config("[display]\nos_art = \"arch\"").unwrap().os_art, OsArtSetting::Specific("arch".into()));
+    fn logo() {
+        let c = parse_config("").unwrap();
+        assert_eq!((c.logo, c.logo_name.as_str()), (LogoKind::Zfetch, "auto"));
+        let c = parse_config("[display]\nlogo = \"wm\"\nlogo_name = \"Hyprland\"").unwrap();
+        assert_eq!((c.logo, c.logo_name.as_str()), (LogoKind::Wm, "hyprland"));
+        assert_eq!(parse_config("[display]\nlogo = \"os\"").unwrap().logo, LogoKind::Distro);
+        assert!(parse_config("[display]\nlogo = \"banana\"").is_err());
+        // The old keys are gone
+        assert!(parse_config("[display]\nos_art = \"auto\"").is_err());
     }
 
     #[test]

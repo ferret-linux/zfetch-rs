@@ -1,7 +1,7 @@
 // Rendering functions for prettyconfig TUI
 // All draw_* functions and ANSI parsing utilities
 
-use crate::configloader::{BorderLineStyle, BoxStyle, GpuDisplayMode, NerdFontSetting, OsArtSetting};
+use crate::configloader::{BorderLineStyle, BoxStyle, GpuDisplayMode, LogoKind, NerdFontSetting};
 use crate::prettyconfig::helpers::theme_name;
 use crate::prettyconfig::navigation::{App, FocusArea};
 
@@ -225,60 +225,59 @@ fn draw_art_box(
         height: area.height.saturating_sub(2),
     };
 
-    // Derive the current art mode from app state:
-    //   Built-in = OS art auto/specific (no custom path needed)
-    //   Custom    = custom ASCII/text art file
-    //   Image     = pixel image file
-    let builtin = !app.image && app.custom_art.is_none();
-
-    // Mode (index 0) → Built-in / Custom Art / Image
+    // Logo kind (index 0)
     let selected = focused && app.index == 0;
     let style = if selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
-    let mode_label = if app.image {
-        "Image"
-    } else if builtin {
-        "Built-in"
-    } else {
-        "Custom Art"
+    let kind_label = match app.logo {
+        LogoKind::Zfetch => "zfetch",
+        LogoKind::Distro => "Distro",
+        LogoKind::Wm => "WM",
+        LogoKind::De => "Desktop",
+        LogoKind::Animation => "Animation",
+        LogoKind::File => "Art file",
+        LogoKind::Image => "Image",
     };
     let line = Line::from(vec![
-        Span::styled("Mode:        ", style.fg(key_color)),
-        Span::styled(format!("◀ {:^12} ▶", mode_label), style.fg(value_color)),
+        Span::styled("Logo:        ", style.fg(key_color)),
+        Span::styled(format!("◀ {:^12} ▶", kind_label), style.fg(value_color)),
     ]);
     frame.render_widget(Paragraph::new(line), Rect { y: inner.y, height: 1, ..inner });
 
-    // Index 1 row: OS Art sub-setting (Built-in) or Source path (Custom Art / Image)
+    // Index 1: which one (built-in kinds), or the file path (art file / image)
     let selected = focused && app.index == 1;
     let style = if selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
-    if builtin {
-        // OS Art (index 1) — Disabled / Auto when in Built-in mode
-        let os_art_label = match &app.os_art {
-            OsArtSetting::Disabled => "Disabled",
-            OsArtSetting::Auto => "Auto",
-            OsArtSetting::Specific(s) => s.as_str(),
+    let line = if app.logo.has_names() {
+        let name = if app.logo_name == "auto" {
+            match app.logo {
+                LogoKind::Animation => "Auto (first)".to_string(),
+                _ => "Auto (detect)".to_string(),
+            }
+        } else {
+            app.logo_name.clone()
         };
-        let line = Line::from(vec![
-            Span::styled("OS Art:      ", style.fg(key_color)),
-            Span::styled(format!("◀ {:^12} ▶", os_art_label), style.fg(value_color)),
-        ]);
-        frame.render_widget(Paragraph::new(line), Rect { y: inner.y + 1, height: 1, ..inner });
-    } else {
-        // Source path (index 1) — file path for Custom Art or Image
+        Line::from(vec![
+            Span::styled("Which:       ", style.fg(key_color)),
+            Span::styled(format!("◀ {:^12} ▶", name), style.fg(value_color)),
+        ])
+    } else if matches!(app.logo, LogoKind::File | LogoKind::Image) {
         let value_width = inner.width.saturating_sub(14) as usize;
+        let empty = if app.logo == LogoKind::Image { "(built-in image)" } else { "(none)" };
         let source_value = if app.editing && selected {
             format_edit_buffer(&app.edit_buffer, app.cursor_pos)
-        } else if app.image {
-            app.image_path.clone().unwrap_or_else(|| "(none)".to_string())
+        } else if app.logo == LogoKind::Image {
+            app.image_path.clone().unwrap_or_else(|| empty.to_string())
         } else {
-            app.custom_art.clone().unwrap_or_else(|| "(none)".to_string())
+            app.art_file.clone().unwrap_or_else(|| empty.to_string())
         };
         let display = truncate_path(&source_value, value_width.saturating_sub(2));
-        let line = Line::from(vec![
-            Span::styled("Source:      ", style.fg(key_color)),
-            Span::styled(format!("[{}]", display), style.fg(value_color)),
-        ]);
-        frame.render_widget(Paragraph::new(line), Rect { y: inner.y + 1, height: 1, ..inner });
-    }
+        Line::from(vec![
+            Span::styled("Path:        ", style.fg(key_color)),
+            Span::styled(format!("[{display}]"), style.fg(value_color)),
+        ])
+    } else {
+        Line::from(vec![Span::styled("Which:       ", style.fg(key_color)), Span::styled("—", style.fg(value_color))])
+    };
+    frame.render_widget(Paragraph::new(line), Rect { y: inner.y + 1, height: 1, ..inner });
 
     // Art Position (index 2) — always at row 2 in all modes
     let selected = focused && app.index == 2;

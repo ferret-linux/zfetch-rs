@@ -14,7 +14,11 @@ Why use zfetch ?
 
 | Argument | Description |
 |----------|-------------|
-| `-o, --os [DISTRO]` | Show distro art: auto-detected, or a specific one (e.g. `--os arch`) |
+| `-o, --os [DISTRO]` | Show a distro logo: detected, or a specific one (e.g. `--os arch`) |
+| `--wm [WM]` | Show a window manager logo: detected, or a specific one (e.g. `--wm hyprland`) |
+| `--de [DE]` | Show a desktop environment logo: detected, or a specific one (e.g. `--de gnome`) |
+| `-a, --animation [NAME]` | Play a built-in animation in kitty / ghostty (orbit, rings, pulse, lava, donut) |
+| `--list-logos` | List every distro, WM/DE logo and animation name |
 | `-i, --image [PATH]` | Show an image instead of ASCII art (Kitty graphics protocol: kitty, ghostty, wezterm, konsole). Optional path. Animated GIFs keep playing in kitty and ghostty after zfetch exits |
 | `-c, --config` | Open the interactive config editor |
 | `-r, --refresh` | Re-detect cached values (GPU, shell version, WM/desktop shell, font, package counts) |
@@ -44,7 +48,8 @@ and zfetch falls back to the defaults rather than guessing. A short example:
 
 ```toml
 [display]
-os_art = "auto"          # "off", "auto", or a distro name such as "arch"
+logo = "wm"              # zfetch | distro | wm | de | animation | file | image
+logo_name = "auto"       # detected, or a name: "arch", "hyprland", "gnome", "orbit", ...
 box_style = "square"     # "rounded" | "square"
 nerd_fonts = "auto"      # "auto" | "on" | "off"
 
