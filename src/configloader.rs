@@ -1,52 +1,302 @@
-// Configuration loader for zfetch
-// Loads settings from config.toml
+// Configuration loader for zfetch.
+//
+// The config file is strict TOML (`~/.config/zfetch/config.toml`), deserialized with serde.
+// Every key is optional; unknown keys and invalid values are reported with their location
+// and zfetch falls back to the defaults instead of guessing.
 
-use std::fs;
+use std::fmt;
 use std::path::PathBuf;
-use memchr::{memchr, memchr_iter};
+use std::str::FromStr;
+
+use serde::{Deserialize, Deserializer};
+
+pub use crate::modules::userspace::ColorSwatchStyle;
 pub use crate::themes::ThemePreset;
 
-// Embed the default config file at compile time
-const DEFAULT_CONFIG: &str = include_str!("config.toml");
+// Commented default config, printed by `zfetch --print-config`.
+pub const DEFAULT_CONFIG: &str = include_str!("config.toml");
 
+// Implement serde::Deserialize for a type through its FromStr impl, so config values
+// get the exact same parsing (and error messages) as everything else.
+macro_rules! deserialize_via_from_str {
+    ($($t:ty),* $(,)?) => {$(
+        impl<'de> Deserialize<'de> for $t {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let s = String::deserialize(d)?;
+                s.parse().map_err(serde::de::Error::custom)
+            }
+        }
+    )*};
+}
 
-// OS art setting - can be disabled, auto-detect, or specific OS
-#[derive(Debug, Clone)]
+// Error for an unrecognised enum value, listing the accepted ones.
+#[derive(Debug)]
+pub struct InvalidValue {
+    pub value: String,
+    pub expected: &'static str,
+}
+
+impl fmt::Display for InvalidValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid value `{}`, expected {}", self.value, self.expected)
+    }
+}
+
+impl std::error::Error for InvalidValue {}
+
+// Shorthand for enum FromStr impls: case-insensitive match, error lists the options.
+macro_rules! enum_from_str {
+    ($t:ty, $expected:literal, { $($($name:literal)|+ => $variant:expr),+ $(,)? }) => {
+        impl FromStr for $t {
+            type Err = InvalidValue;
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                match s.to_ascii_lowercase().as_str() {
+                    $($($name)|+ => Ok($variant),)+
+                    _ => Err(InvalidValue { value: s.to_string(), expected: $expected }),
+                }
+            }
+        }
+    };
+}
+pub(crate) use enum_from_str;
+
+// Which logo to show: the zfetch logo, the detected distro's logo, or a specific one.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum OsArtSetting {
+    #[default]
     Disabled,
     Auto,
     Specific(String),
 }
 
-// Theme color - can be RGB or ANSI (0-15)
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ThemeColor {
-    Rgb(u8, u8, u8),
-    Ansi(u8), // ANSI color code 0-15
+impl FromStr for OsArtSetting {
+    type Err = InvalidValue;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.to_ascii_lowercase().as_str() {
+            "auto" => Self::Auto,
+            "off" | "zfetch" => Self::Disabled,
+            "" => return Err(InvalidValue { value: s.into(), expected: "\"auto\", \"off\" or a distro name" }),
+            _ => Self::Specific(s.to_string()),
+        })
+    }
 }
 
-// Color configuration - theme colors can be RGB or ANSI
-// Art colors default to ANSI (terminal scheme) but can be overridden with RGB hex
-#[derive(Debug, Clone)]
+// Theme color - RGB or one of the 16 ANSI palette colors (follows the terminal theme)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeColor {
+    Rgb(u8, u8, u8),
+    Ansi(u8),
+}
+
+impl FromStr for ThemeColor {
+    type Err = InvalidValue;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let err = || InvalidValue { value: s.to_string(), expected: "a hex color like \"#ff79c6\"" };
+        let hex = s.strip_prefix('#').unwrap_or(s);
+        if hex.len() != 6 || !hex.is_ascii() {
+            return Err(err());
+        }
+        let channel = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| err());
+        Ok(Self::Rgb(channel(0)?, channel(2)?, channel(4)?))
+    }
+}
+
+// Resolved colors used by the renderer
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColorConfig {
-    // Theme colors
     pub border: ThemeColor,
     pub title: ThemeColor,
     pub key: ThemeColor,
     pub value: ThemeColor,
-    // ASCII art colors (1-8) - inkline uses 0-indexed placeholders {0} through {7}
-    pub art_1: ThemeColor,
-    pub art_2: ThemeColor,
-    pub art_3: ThemeColor,
-    pub art_4: ThemeColor,
-    pub art_5: ThemeColor,
-    pub art_6: ThemeColor,
-    pub art_7: ThemeColor,
-    pub art_8: ThemeColor,
+    // ASCII art colors for the {0} through {7} placeholders
+    pub art: [ThemeColor; 8],
 }
 
-// Toggle settings for Core section keys
-#[derive(Debug, Clone)]
+// Default art colors - ANSI codes that respect the terminal color scheme
+pub const DEFAULT_ART_COLORS: [ThemeColor; 8] = [
+    ThemeColor::Ansi(9),  // Bright Red
+    ThemeColor::Ansi(11), // Bright Yellow
+    ThemeColor::Ansi(10), // Bright Green
+    ThemeColor::Ansi(14), // Bright Cyan
+    ThemeColor::Ansi(12), // Bright Blue
+    ThemeColor::Ansi(13), // Bright Magenta
+    ThemeColor::Ansi(1),  // Red
+    ThemeColor::Ansi(5),  // Magenta
+];
+
+impl ColorConfig {
+    // Colors of a theme preset, without any per-key overrides
+    pub fn from_theme(theme: ThemePreset) -> Self {
+        let (border, title, key, value) = theme.colors();
+        Self { border, title, key, value, art: theme.art_colors().unwrap_or(DEFAULT_ART_COLORS) }
+    }
+}
+
+impl Default for ColorConfig {
+    fn default() -> Self {
+        Self::from_theme(ThemePreset::default())
+    }
+}
+
+// Nerd font icons: detect from the terminal font, or force on/off
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NerdFontSetting {
+    #[default]
+    Auto,
+    ForceOn,
+    ForceOff,
+}
+
+enum_from_str!(NerdFontSetting, "\"auto\", \"on\" or \"off\"", {
+    "auto" => Self::Auto,
+    "on" => Self::ForceOn,
+    "off" => Self::ForceOff,
+});
+
+impl NerdFontSetting {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::ForceOn => "on",
+            Self::ForceOff => "off",
+        }
+    }
+}
+
+// Which side the ASCII art/image appears on
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArtPosition {
+    #[default]
+    Left,
+    Right,
+}
+
+enum_from_str!(ArtPosition, "\"left\" or \"right\"", {
+    "left" => Self::Left,
+    "right" => Self::Right,
+});
+
+impl ArtPosition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+// Which GPU(s) to show
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GpuDisplayMode {
+    #[default]
+    Auto,       // dGPU if present, else iGPU
+    Integrated, // only the integrated GPU
+    Discrete,   // only the discrete GPU
+    Both,       // both, tree-style
+}
+
+enum_from_str!(GpuDisplayMode, "\"auto\", \"igpu\", \"dgpu\" or \"both\"", {
+    "auto" => Self::Auto,
+    "igpu" | "integrated" => Self::Integrated,
+    "dgpu" | "discrete" => Self::Discrete,
+    "both" => Self::Both,
+});
+
+impl GpuDisplayMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Integrated => "igpu",
+            Self::Discrete => "dgpu",
+            Self::Both => "both",
+        }
+    }
+}
+
+// Box corner style
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoxStyle {
+    #[default]
+    Rounded,
+    Square,
+}
+
+enum_from_str!(BoxStyle, "\"rounded\" or \"square\"", {
+    "rounded" => Self::Rounded,
+    "square" => Self::Square,
+});
+
+impl BoxStyle {
+    // Corner characters (top-left, top-right, bottom-left, bottom-right)
+    pub fn corners(self) -> (&'static str, &'static str, &'static str, &'static str) {
+        match self {
+            Self::Rounded => ("╭", "╮", "╰", "╯"),
+            Self::Square => ("┌", "┐", "└", "┘"),
+        }
+    }
+
+    // Double-line corners (there is no rounded double variant)
+    pub fn corners_double(self) -> (&'static str, &'static str, &'static str, &'static str) {
+        ("╔", "╗", "╚", "╝")
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rounded => "rounded",
+            Self::Square => "square",
+        }
+    }
+}
+
+// Border line style
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BorderLineStyle {
+    #[default]
+    Solid,
+    Dotted,
+    Double,
+}
+
+enum_from_str!(BorderLineStyle, "\"solid\", \"dotted\" or \"double\"", {
+    "solid" => Self::Solid,
+    "dotted" => Self::Dotted,
+    "double" => Self::Double,
+});
+
+impl BorderLineStyle {
+    // Horizontal and vertical line characters
+    pub fn lines(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Solid => ("─", "│"),
+            Self::Dotted => ("╌", "┊"),
+            Self::Double => ("═", "║"),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Dotted => "dotted",
+            Self::Double => "double",
+        }
+    }
+}
+
+deserialize_via_from_str!(
+    OsArtSetting,
+    ThemeColor,
+    NerdFontSetting,
+    ArtPosition,
+    GpuDisplayMode,
+    BoxStyle,
+    BorderLineStyle,
+    ThemePreset,
+    ColorSwatchStyle,
+);
+
+// Toggles for the Core section
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct CoreToggles {
     pub os: bool,
     pub kernel: bool,
@@ -58,19 +308,13 @@ pub struct CoreToggles {
 
 impl Default for CoreToggles {
     fn default() -> Self {
-        Self {
-            os: true,
-            kernel: true,
-            platform: true,
-            uptime: true,
-            init: true,
-            os_age: true,
-        }
+        Self { os: true, kernel: true, platform: true, uptime: true, init: true, os_age: true }
     }
 }
 
-// Toggle settings for Hardware section keys
-#[derive(Debug, Clone)]
+// Toggles for the Hardware section
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct HardwareToggles {
     pub cpu: bool,
     pub gpu: bool,
@@ -95,8 +339,9 @@ impl Default for HardwareToggles {
     }
 }
 
-// Toggle settings for Userspace section keys
-#[derive(Debug, Clone)]
+// Toggles for the Userspace section
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct UserspaceToggles {
     pub user: bool,
     pub packages: bool,
@@ -107,7 +352,7 @@ pub struct UserspaceToggles {
     pub editor: bool,
     pub terminal_font: bool,
     pub colors: bool,
-    pub colors_style: crate::modules::userspace::ColorSwatchStyle,
+    pub colors_style: ColorSwatchStyle,
 }
 
 impl Default for UserspaceToggles {
@@ -122,160 +367,21 @@ impl Default for UserspaceToggles {
             editor: true,
             terminal_font: true,
             colors: true,
-            colors_style: crate::modules::userspace::ColorSwatchStyle::default(),
+            colors_style: ColorSwatchStyle::default(),
         }
     }
 }
 
-// Default art colors - ANSI codes that respect terminal color scheme
-// 8 colors for inkline's 0-indexed {0} through {7} placeholders
-pub const DEFAULT_ART_COLORS: [ThemeColor; 8] = [
-    ThemeColor::Ansi(9),  // Bright Red
-    ThemeColor::Ansi(11), // Bright Yellow
-    ThemeColor::Ansi(10), // Bright Green
-    ThemeColor::Ansi(14), // Bright Cyan
-    ThemeColor::Ansi(12), // Bright Blue
-    ThemeColor::Ansi(13), // Bright Magenta
-    ThemeColor::Ansi(1),  // Red
-    ThemeColor::Ansi(5),  // Magenta
-];
-
-impl Default for ColorConfig {
-    fn default() -> Self {
-        let (border, title, key, value) = ThemePreset::default().colors();
-        Self {
-            border,
-            title,
-            key,
-            value,
-            art_1: DEFAULT_ART_COLORS[0],
-            art_2: DEFAULT_ART_COLORS[1],
-            art_3: DEFAULT_ART_COLORS[2],
-            art_4: DEFAULT_ART_COLORS[3],
-            art_5: DEFAULT_ART_COLORS[4],
-            art_6: DEFAULT_ART_COLORS[5],
-            art_7: DEFAULT_ART_COLORS[6],
-            art_8: DEFAULT_ART_COLORS[7],
-        }
-    }
-}
-
-// Nerd font setting - can be auto-detect, forced on, or forced off
-#[derive(Debug, Clone, Copy)]
-pub enum NerdFontSetting {
-    Auto,
-    ForceOn,
-    ForceOff,
-}
-
-// Art position - controls which side the ASCII art/image appears on
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub enum ArtPosition {
-    #[default]
-    Left,
-    Right,
-}
-
-impl ArtPosition {
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            "left" => Some(Self::Left),
-            "right" => Some(Self::Right),
-            _ => None,
-        }
-    }
-}
-
-// GPU display mode - controls which GPU(s) to show
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub enum GpuDisplayMode {
-    #[default]
-    Auto,       // Show dGPU if present, else iGPU
-    Integrated, // Show only integrated GPU
-    Discrete,   // Show only discrete GPU
-    Both,       // Show both GPUs in tree-style format
-}
-
-impl GpuDisplayMode {
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            "auto" => Some(Self::Auto),
-            "igpu" | "integrated" => Some(Self::Integrated),
-            "dgpu" | "discrete" => Some(Self::Discrete),
-            "both" => Some(Self::Both),
-            _ => None,
-        }
-    }
-}
-
-// Box corner style - rounded or square
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub enum BoxStyle {
-    #[default]
-    Rounded,
-    Square,
-}
-
-impl BoxStyle {
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            "rounded" => Some(Self::Rounded),
-            "square" => Some(Self::Square),
-            _ => None,
-        }
-    }
-
-// Get the box drawing characters for this style (for solid/dotted lines)
-    pub fn corners(&self) -> (&'static str, &'static str, &'static str, &'static str) {
-        match self {
-            Self::Rounded => ("╭", "╮", "╰", "╯"),
-            Self::Square => ("┌", "┐", "└", "┘"),
-        }
-    }
-
-    // Get the box drawing characters for double lines (always square-style, no rounded double variant)
-    pub fn corners_double(&self) -> (&'static str, &'static str, &'static str, &'static str) {
-        ("╔", "╗", "╚", "╝")
-    }
-}
-
-// Border line style - solid, dotted, or double
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub enum BorderLineStyle {
-    #[default]
-    Solid,
-    Dotted,
-    Double,
-}
-
-impl BorderLineStyle {
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            "solid" => Some(Self::Solid),
-            "dotted" => Some(Self::Dotted),
-            "double" => Some(Self::Double),
-            _ => None,
-        }
-    }
-
-// Get the horizontal and vertical line characters for this style
-    pub fn lines(&self) -> (&'static str, &'static str) {
-        match self {
-            Self::Solid => ("─", "│"),
-            Self::Dotted => ("╌", "┊"),
-            Self::Double => ("═", "║"),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
+// Resolved runtime configuration
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Config {
     pub os_art: OsArtSetting,
     pub art_position: ArtPosition,
+    pub theme: ThemePreset,
     pub colors: ColorConfig,
-    pub custom_art: Option<String>,
+    pub custom_art: Option<PathBuf>,
     pub image: bool,
-    pub image_path: Option<String>,
+    pub image_path: Option<PathBuf>,
     pub nerd_fonts: NerdFontSetting,
     pub box_style: BoxStyle,
     pub border_line_style: BorderLineStyle,
@@ -284,620 +390,186 @@ pub struct Config {
     pub userspace: UserspaceToggles,
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            os_art: OsArtSetting::Disabled,
-            art_position: ArtPosition::default(),
-            colors: ColorConfig::default(),
-            custom_art: None,
-            image: false,
-            image_path: None,
-            nerd_fonts: NerdFontSetting::Auto,
-            box_style: BoxStyle::default(),
-            border_line_style: BorderLineStyle::default(),
-            core: CoreToggles::default(),
-            hardware: HardwareToggles::default(),
-            userspace: UserspaceToggles::default(),
+// ---- On-disk file model ----
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct FileConfig {
+    display: FileDisplay,
+    colors: FileColors,
+    core: CoreToggles,
+    hardware: HardwareToggles,
+    userspace: UserspaceToggles,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct FileDisplay {
+    os_art: OsArtSetting,
+    custom_art: Option<String>,
+    art_position: ArtPosition,
+    image: bool,
+    image_path: Option<String>,
+    nerd_fonts: NerdFontSetting,
+    box_style: BoxStyle,
+    border_line_style: BorderLineStyle,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct FileColors {
+    theme: ThemePreset,
+    border: Option<ThemeColor>,
+    title: Option<ThemeColor>,
+    key: Option<ThemeColor>,
+    value: Option<ThemeColor>,
+    // Up to 8 colors overriding the theme's art colors, in placeholder order
+    art: Vec<ThemeColor>,
+}
+
+impl FileConfig {
+    fn resolve(self) -> Result<Config, String> {
+        let d = self.display;
+        let c = self.colors;
+        if c.art.len() > 8 {
+            return Err(format!("colors.art has {} entries, at most 8 are allowed", c.art.len()));
+        }
+
+        let mut colors = ColorConfig::from_theme(c.theme);
+        colors.border = c.border.unwrap_or(colors.border);
+        colors.title = c.title.unwrap_or(colors.title);
+        colors.key = c.key.unwrap_or(colors.key);
+        colors.value = c.value.unwrap_or(colors.value);
+        for (slot, color) in colors.art.iter_mut().zip(c.art) {
+            *slot = color;
+        }
+
+        let path = |p: Option<String>| p.filter(|s| !s.is_empty()).map(|s| expand_home_path(&s));
+        Ok(Config {
+            os_art: d.os_art,
+            art_position: d.art_position,
+            theme: c.theme,
+            colors,
+            custom_art: path(d.custom_art),
+            image: d.image,
+            image_path: path(d.image_path),
+            nerd_fonts: d.nerd_fonts,
+            box_style: d.box_style,
+            border_line_style: d.border_line_style,
+            core: self.core,
+            hardware: self.hardware,
+            userspace: self.userspace,
+        })
+    }
+}
+
+// Parse config text. Errors carry the line/column and a description of the problem.
+pub fn parse_config(content: &str) -> Result<Config, String> {
+    toml_edit::de::from_str::<FileConfig>(content)
+        .map_err(|e| e.to_string().trim_end().to_string())?
+        .resolve()
+}
+
+// Base config directory per the XDG spec: XDG_CONFIG_HOME only counts when absolute.
+pub fn config_base_dir() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
+        if p.is_absolute() {
+            return Some(p);
         }
     }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    Some(PathBuf::from(home).join(".config"))
 }
 
-// Parse a hex color string like "#FF79C6" or "FF79C6" into RGB tuple
-// Handles inline comments like: art_1 = "#FF0000"  # comment
-fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
-    let hex = hex.trim();
-
-    // Handle quoted strings: extract content between quotes, ignoring anything after
-    let hex = if hex.starts_with('"') {
-        // Find closing quote
-        let end = hex[1..].find('"')?;
-        &hex[1..1 + end]
-    } else {
-        // Unquoted: strip inline comments (anything after whitespace or #)
-        hex.split_whitespace().next().unwrap_or(hex)
-    };
-
-    let hex = hex.strip_prefix('#').unwrap_or(hex);
-
-    if hex.len() != 6 {
-        return None;
-    }
-
-    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-
-    Some((r, g, b))
+// The zfetch config file path (may not exist)
+pub fn config_file_path() -> Option<PathBuf> {
+    Some(config_base_dir()?.join("zfetch").join("config.toml"))
 }
 
-// Get the config directory path
-fn get_config_dir() -> Option<PathBuf> {
-    // Prefer XDG_CONFIG_HOME if set
-    if let Ok(xdg_config) = std::env::var("XDG_CONFIG_HOME") {
-        return Some(PathBuf::from(xdg_config).join("zfetch"));
-    }
-
-    // Fall back to ~/.config/zfetch
-    if let Ok(home) = std::env::var("HOME") {
-        return Some(PathBuf::from(&home).join(".config/zfetch"));
-    }
-
-    None
-}
-
-// Get the config file path, checking common locations
-fn get_config_path() -> Option<PathBuf> {
-    // Check XDG_CONFIG_HOME/zfetch/config.toml first
-    if let Ok(xdg_config) = std::env::var("XDG_CONFIG_HOME") {
-        let path = PathBuf::from(xdg_config).join("zfetch/config.toml");
-        if path.exists() {
-            return Some(path);
-        }
-    }
-
-    // Check ~/.config/zfetch/config.toml
-    if let Ok(home) = std::env::var("HOME") {
-        let path = PathBuf::from(&home).join(".config/zfetch/config.toml");
-        if path.exists() {
-            return Some(path);
-        }
-    }
-
-    // Check config.toml in current directory (for development)
-    let local_path = PathBuf::from("config.toml");
-    if local_path.exists() {
-        return Some(local_path);
-    }
-
-    None
-}
-
-// Install the default config file to ~/.config/zfetch/config.toml
-fn install_default_config() -> Option<PathBuf> {
-    let config_dir = get_config_dir()?;
-    let config_path = config_dir.join("config.toml");
-
-    // Create the config directory if it doesn't exist
-    if !config_dir.exists() {
-        if fs::create_dir_all(&config_dir).is_err() {
-            eprintln!(
-                "Warning: Could not create config directory: {:?}",
-                config_dir
-            );
-            return None;
-        }
-    }
-
-    // Write the default config file
-    if fs::write(&config_path, DEFAULT_CONFIG).is_err() {
-        eprintln!("Warning: Could not write config file: {:?}", config_path);
-        return None;
-    }
-
-    eprintln!("Installed default config to: {:?}", config_path);
-    Some(config_path)
-}
-
-// Load configuration from file
+// Load the config. A missing file means defaults; a broken file is reported and ignored.
 pub fn load_config() -> Config {
-    // Try to find an existing config file
-    let path = match get_config_path() {
-        Some(p) => p,
-        None => {
-            // No config found, install the default one
-            match install_default_config() {
-                Some(p) => p,
-                None => return Config::default(),
-            }
-        }
+    let Some(path) = config_file_path() else {
+        return Config::default();
     };
-
-    let content = match fs::read_to_string(&path) {
+    let content = match std::fs::read_to_string(&path) {
         Ok(c) => c,
-        Err(_) => return Config::default(),
-    };
-
-    parse_config(&content)
-}
-
-// Track which section currently being parsed
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum ConfigSection {
-    None,
-    Display,
-    Colors,
-    Core,
-    Hardware,
-    Userspace,
-}
-
-// Parse the TOML config content using byte-level operations
-fn parse_config(content: &str) -> Config {
-    let mut config = Config::default();
-    let bytes = content.as_bytes();
-    let mut current_section = ConfigSection::None;
-
-    // First pass: look for theme preset (so individual colors can override it)
-    let mut start = 0;
-    for end in memchr_iter(b'\n', bytes).chain(std::iter::once(bytes.len())) {
-        let line = &bytes[start..end];
-        start = end + 1;
-
-        if line.is_empty() {
-            continue;
-        }
-
-        let first_nonws = match line.iter().position(|&b| b != b' ' && b != b'\t') {
-            Some(p) => p,
-            None => continue,
-        };
-        let line = &line[first_nonws..];
-
-        if line.first() == Some(&b'#') || line.first() == Some(&b'[') {
-            continue;
-        }
-
-        let eq_pos = match memchr(b'=', line) {
-            Some(p) => p,
-            None => continue,
-        };
-
-        let key = trim_bytes(&line[..eq_pos]);
-        let value = trim_bytes(&line[eq_pos + 1..]);
-
-        if key == b"theme" {
-            if value.first() == Some(&b'"') && value.last() == Some(&b'"') && value.len() > 2 {
-                if let Ok(theme_name) = std::str::from_utf8(&value[1..value.len() - 1]) {
-                    if let Some(preset) = ThemePreset::from_str(theme_name) {
-                        // Apply UI colors
-                        let (border, title, key, val) = preset.colors();
-                        config.colors.border = border;
-                        config.colors.title = title;
-                        config.colors.key = key;
-                        config.colors.value = val;
-                        // Apply art colors (if theme provides them)
-                        if let Some(art) = preset.art_colors() {
-                            config.colors.art_1 = art[0];
-                            config.colors.art_2 = art[1];
-                            config.colors.art_3 = art[2];
-                            config.colors.art_4 = art[3];
-                            config.colors.art_5 = art[4];
-                            config.colors.art_6 = art[5];
-                            config.colors.art_7 = art[6];
-                            config.colors.art_8 = art[7];
-                        }
-                    }
-                }
-            }
-            break;
-        }
-    }
-
-    // Second pass: process all settings (individual colors override theme)
-    start = 0;
-    for end in memchr_iter(b'\n', bytes).chain(std::iter::once(bytes.len())) {
-        let line = &bytes[start..end];
-        start = end + 1;
-
-        // Skip empty lines
-        if line.is_empty() {
-            continue;
-        }
-
-        // Find first non-whitespace
-        let first_nonws = match line.iter().position(|&b| b != b' ' && b != b'\t') {
-            Some(p) => p,
-            None => continue,
-        };
-        let line = &line[first_nonws..];
-
-        // Skip comments
-        if line.first() == Some(&b'#') {
-            continue;
-        }
-
-        // Track sections
-        if line.first() == Some(&b'[') {
-            current_section = if line == b"[colors]" {
-                ConfigSection::Colors
-            } else if line == b"[display]" {
-                ConfigSection::Display
-            } else if line == b"[core]" {
-                ConfigSection::Core
-            } else if line == b"[hardware]" {
-                ConfigSection::Hardware
-            } else if line == b"[userspace]" {
-                ConfigSection::Userspace
-            } else {
-                ConfigSection::None
-            };
-            continue;
-        }
-
-        // Find '=' for key=value parsing
-        let eq_pos = match memchr(b'=', line) {
-            Some(p) => p,
-            None => continue,
-        };
-
-        let key = &line[..eq_pos];
-        let value = &line[eq_pos + 1..];
-
-        // Trim key and value
-        let key = trim_bytes(key);
-        let value = trim_bytes(value);
-
-        // Parse color settings
-        if current_section == ConfigSection::Colors {
-            if let (Ok(key_str), Ok(value_str)) = (std::str::from_utf8(key), std::str::from_utf8(value)) {
-                if let Some(color) = parse_hex_color(value_str) {
-                    match key_str {
-                        "border" => config.colors.border = ThemeColor::Rgb(color.0, color.1, color.2),
-                        "title" => config.colors.title = ThemeColor::Rgb(color.0, color.1, color.2),
-                        "key" => config.colors.key = ThemeColor::Rgb(color.0, color.1, color.2),
-                        "value" => config.colors.value = ThemeColor::Rgb(color.0, color.1, color.2),
-                        "art_1" => config.colors.art_1 = ThemeColor::Rgb(color.0, color.1, color.2),
-                        "art_2" => config.colors.art_2 = ThemeColor::Rgb(color.0, color.1, color.2),
-                        "art_3" => config.colors.art_3 = ThemeColor::Rgb(color.0, color.1, color.2),
-                        "art_4" => config.colors.art_4 = ThemeColor::Rgb(color.0, color.1, color.2),
-                        "art_5" => config.colors.art_5 = ThemeColor::Rgb(color.0, color.1, color.2),
-                        "art_6" => config.colors.art_6 = ThemeColor::Rgb(color.0, color.1, color.2),
-                        "art_7" => config.colors.art_7 = ThemeColor::Rgb(color.0, color.1, color.2),
-                        "art_8" => config.colors.art_8 = ThemeColor::Rgb(color.0, color.1, color.2),
-                        _ => {}
-                    }
-                }
-            }
-            continue;
-        }
-
-        // Parse os_art setting
-        if key == b"os_art" {
-            if value == b"true" {
-                config.os_art = OsArtSetting::Auto;
-            } else if value == b"false" {
-                config.os_art = OsArtSetting::Disabled;
-            } else if value.first() == Some(&b'"') && value.last() == Some(&b'"') && value.len() > 2 {
-                // Quoted string: os_art = "arch"
-                if let Ok(os_name) = std::str::from_utf8(&value[1..value.len() - 1]) {
-                    if !os_name.is_empty() {
-                        config.os_art = OsArtSetting::Specific(os_name.to_string());
-                    }
-                }
-            } else if !value.is_empty() {
-                // Unquoted string: os_art = arch
-                if let Ok(os_name) = std::str::from_utf8(value) {
-                    config.os_art = OsArtSetting::Specific(os_name.to_string());
-                }
-            }
-        }
-
-        // Parse custom_art setting
-        if key == b"custom_art" {
-            if value.first() == Some(&b'"') && value.last() == Some(&b'"') && value.len() > 2 {
-                if let Ok(path) = std::str::from_utf8(&value[1..value.len() - 1]) {
-                    if !path.is_empty() {
-                        let expanded = expand_home_path(path);
-                        config.custom_art = Some(expanded);
-                    }
-                }
-            }
-        }
-
-        // Parse image toggle (but not image_path)
-        if key == b"image" {
-            config.image = value == b"true";
-        }
-
-        // Parse image_path setting
-        if key == b"image_path" {
-            if value.first() == Some(&b'"') && value.last() == Some(&b'"') && value.len() > 2 {
-                if let Ok(path) = std::str::from_utf8(&value[1..value.len() - 1]) {
-                    if !path.is_empty() {
-                        let expanded = expand_home_path(path);
-                        config.image_path = Some(expanded);
-                    }
-                }
-            }
-        }
-
-        // Parse nerd_fonts setting
-        if key == b"nerd_fonts" {
-            if value == b"true" {
-                config.nerd_fonts = NerdFontSetting::ForceOn;
-            } else if value == b"false" {
-                config.nerd_fonts = NerdFontSetting::ForceOff;
-            }
-        }
-
-        // Parse art_position setting
-        if key == b"art_position" && current_section == ConfigSection::Display {
-            if value.first() == Some(&b'"') && value.last() == Some(&b'"') && value.len() > 2 {
-                if let Ok(pos_name) = std::str::from_utf8(&value[1..value.len() - 1]) {
-                    if let Some(pos) = ArtPosition::from_str(pos_name) {
-                        config.art_position = pos;
-                    }
-                }
-            } else if let Ok(pos_name) = std::str::from_utf8(value) {
-                if let Some(pos) = ArtPosition::from_str(pos_name) {
-                    config.art_position = pos;
-                }
-            }
-        }
-
-        // Parse box_style setting (rounded or square corners)
-        if key == b"box_style" {
-            if value.first() == Some(&b'"') && value.last() == Some(&b'"') && value.len() > 2 {
-                if let Ok(style_name) = std::str::from_utf8(&value[1..value.len() - 1]) {
-                    if let Some(style) = BoxStyle::from_str(style_name) {
-                        config.box_style = style;
-                    }
-                }
-            } else if let Ok(style_name) = std::str::from_utf8(value) {
-                if let Some(style) = BoxStyle::from_str(style_name) {
-                    config.box_style = style;
-                }
-            }
-        }
-
-        // Parse border_line_style setting (solid, dotted, or double lines)
-        if key == b"border_line_style" {
-            if value.first() == Some(&b'"') && value.last() == Some(&b'"') && value.len() > 2 {
-                if let Ok(style_name) = std::str::from_utf8(&value[1..value.len() - 1]) {
-                    if let Some(style) = BorderLineStyle::from_str(style_name) {
-                        config.border_line_style = style;
-                    }
-                }
-            } else if let Ok(style_name) = std::str::from_utf8(value) {
-                if let Some(style) = BorderLineStyle::from_str(style_name) {
-                    config.border_line_style = style;
-                }
-            }
-        }
-
-        // Parse core section toggles
-        if current_section == ConfigSection::Core {
-            let is_true = value == b"true";
-            match key {
-                b"os" => config.core.os = is_true,
-                b"kernel" => config.core.kernel = is_true,
-                b"platform" => config.core.platform = is_true,
-                b"uptime" => config.core.uptime = is_true,
-                b"init" => config.core.init = is_true,
-                b"os_age" => config.core.os_age = is_true,
-                _ => {}
-            }
-        }
-
-        // Parse hardware section toggles
-        if current_section == ConfigSection::Hardware {
-            let is_true = value == b"true";
-            match key {
-                b"cpu" => config.hardware.cpu = is_true,
-                b"gpu" => config.hardware.gpu = is_true,
-                b"gpu_display" => {
-                    // Parse gpu_display mode (quoted or unquoted)
-                    if value.first() == Some(&b'"') && value.last() == Some(&b'"') && value.len() > 2 {
-                        if let Ok(mode_name) = std::str::from_utf8(&value[1..value.len() - 1]) {
-                            if let Some(mode) = GpuDisplayMode::from_str(mode_name) {
-                                config.hardware.gpu_display = mode;
-                            }
-                        }
-                    } else if let Ok(mode_name) = std::str::from_utf8(value) {
-                        if let Some(mode) = GpuDisplayMode::from_str(mode_name) {
-                            config.hardware.gpu_display = mode;
-                        }
-                    }
-                }
-                b"memory" => config.hardware.memory = is_true,
-                b"storage" => config.hardware.storage = is_true,
-                b"battery" => config.hardware.battery = is_true,
-                b"screen" => config.hardware.screen = is_true,
-                _ => {}
-            }
-        }
-
-        // Parse userspace section toggles
-        if current_section == ConfigSection::Userspace {
-            let is_true = value == b"true";
-            match key {
-                b"user" => config.userspace.user = is_true,
-                b"packages" => config.userspace.packages = is_true,
-                b"terminal" => config.userspace.terminal = is_true,
-                b"shell" => config.userspace.shell = is_true,
-                b"wm" => config.userspace.wm = is_true,
-                b"ui" => config.userspace.ui = is_true,
-                b"editor" => config.userspace.editor = is_true,
-                b"terminal_font" => config.userspace.terminal_font = is_true,
-                b"colors" => config.userspace.colors = is_true,
-                b"colors_style" => {
-                    let style_str = if value.first() == Some(&b'"') && value.last() == Some(&b'"') && value.len() > 2 {
-                        std::str::from_utf8(&value[1..value.len() - 1]).ok()
-                    } else {
-                        std::str::from_utf8(value).ok()
-                    };
-                    if let Some(s) = style_str {
-                        if let Some(style) = crate::modules::userspace::ColorSwatchStyle::from_str(s) {
-                            config.userspace.colors_style = style;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    config
-}
-
-// Trim leading and trailing whitespace from bytes
-#[inline]
-fn trim_bytes(bytes: &[u8]) -> &[u8] {
-    let start = bytes.iter().position(|&b| b != b' ' && b != b'\t').unwrap_or(bytes.len());
-    let end = bytes.iter().rposition(|&b| b != b' ' && b != b'\t').map(|p| p + 1).unwrap_or(start);
-    &bytes[start..end]
-}
-
-// Expand ~ to home directory
-#[inline]
-fn expand_home_path(path: &str) -> String {
-    if path.starts_with("~/") {
-        if let Ok(home) = std::env::var("HOME") {
-            return path.replacen("~", &home, 1);
-        }
-    }
-    path.to_string()
-}
-
-// Migrate user config file by adding any new fields from the default config.
-// Strategy: Extract user's active settings, write fresh default config, reapply user settings.
-// Called manually via -u/--update flag.
-pub fn migrate_config() {
-    let user_path = match get_config_path() {
-        Some(p) => p,
-        None => {
-            eprintln!("No config file found. Run zfetch once to create one.");
-            return;
-        }
-    };
-
-    let user_content = match fs::read_to_string(&user_path) {
-        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Config::default(),
         Err(e) => {
-            eprintln!("Could not read config file: {}", e);
-            return;
+            eprintln!("zfetch: could not read {}: {}", path.display(), e);
+            return Config::default();
         }
     };
-
-    // Extract user's uncommented (active) settings
-    let user_settings = extract_active_settings(&user_content);
-
-    // If user has no active settings, just replace with default
-    if user_settings.is_empty() {
-        if user_content.trim() != DEFAULT_CONFIG.trim() {
-            if let Err(e) = fs::write(&user_path, DEFAULT_CONFIG) {
-                eprintln!("Could not update config file: {}", e);
-            } else {
-                eprintln!("Config updated to latest version: {:?}", user_path);
-            }
-        } else {
-            eprintln!("Config is already up to date.");
-        }
-        return;
-    }
-
-    // Apply user settings to fresh default config
-    let new_content = apply_settings_to_default(&user_settings);
-
-    if new_content != user_content {
-        if let Err(e) = fs::write(&user_path, &new_content) {
-            eprintln!("Could not update config file: {}", e);
-        } else {
-            eprintln!("Config updated to latest version: {:?}", user_path);
-        }
-    } else {
-        eprintln!("Config is already up to date.");
-    }
+    parse_config(&content).unwrap_or_else(|e| {
+        eprintln!("zfetch: ignoring invalid config {}:\n{}", path.display(), e);
+        Config::default()
+    })
 }
 
-// Extract active (uncommented) key=value settings from user config.
-// Returns Vec of (section, key, full_line) tuples.
-fn extract_active_settings(content: &str) -> Vec<(String, String, String)> {
-    let mut settings = Vec::new();
-    let mut current_section = String::new();
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-
-        // Track section headers
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            current_section = trimmed[1..trimmed.len() - 1].to_string();
-            continue;
-        }
-
-        // Skip empty lines and comments
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-
-        // Parse key = value
-        if let Some(eq_pos) = trimmed.find('=') {
-            let key = trimmed[..eq_pos].trim();
-            if !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                settings.push((current_section.clone(), key.to_string(), line.to_string()));
-            }
+// Expand a leading `~/` to the home directory
+pub fn expand_home_path(path: &str) -> PathBuf {
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
         }
     }
-
-    settings
+    PathBuf::from(path)
 }
 
-// Apply user settings to the default config template.
-// For each user setting, find and uncomment/replace the first matching line in default.
-fn apply_settings_to_default(user_settings: &[(String, String, String)]) -> String {
-    use std::collections::HashSet;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let mut lines: Vec<String> = DEFAULT_CONFIG.lines().map(|s| s.to_string()).collect();
-    let mut current_section = String::new();
-    // Track which (section, key) pairs have already been applied
-    let mut applied: HashSet<(String, String)> = HashSet::new();
-
-    for line in lines.iter_mut() {
-        let trimmed = line.trim();
-
-        // Track section headers
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            current_section = trimmed[1..trimmed.len() - 1].to_string();
-            continue;
-        }
-
-        // Check if this line (commented or not) matches a user setting
-        let check_line = if trimmed.starts_with('#') {
-            trimmed.trim_start_matches('#').trim_start()
-        } else {
-            trimmed
-        };
-
-        if let Some(eq_pos) = check_line.find('=') {
-            let key = check_line[..eq_pos].trim();
-            if !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                let lookup = (current_section.clone(), key.to_string());
-                // Skip if already applied a setting for this section+key
-                if applied.contains(&lookup) {
-                    continue;
-                }
-                // Look for matching user setting
-                for (section, user_key, user_line) in user_settings {
-                    if section == &current_section && user_key == key {
-                        *line = user_line.clone();
-                        applied.insert(lookup);
-                        break;
-                    }
-                }
-            }
-        }
+    #[test]
+    fn empty_and_default_configs() {
+        assert_eq!(parse_config("").unwrap(), Config::default());
+        assert_eq!(parse_config(DEFAULT_CONFIG).unwrap(), Config::default());
     }
 
-    lines.join("\n") + "\n"
+    #[test]
+    fn inline_comments_and_crlf() {
+        let cfg = parse_config("[core]\r\nos = false  # hide\r\nkernel = true\r\n").unwrap();
+        assert!(!cfg.core.os);
+        assert!(cfg.core.kernel);
+    }
+
+    #[test]
+    fn unknown_keys_and_bad_values_are_errors() {
+        assert!(parse_config("[core]\nbogus = true\n").is_err());
+        assert!(parse_config("[core]\nos = \"yes\"\n").is_err());
+        assert!(parse_config("[hardware]\nos = false\n").is_err());
+        let e = parse_config("[display]\nbox_style = \"round\"\n").unwrap_err();
+        assert!(e.contains("rounded"), "{e}");
+    }
+
+    #[test]
+    fn enums() {
+        let cfg = parse_config(
+            "[display]\nbox_style = \"square\"\nart_position = \"right\"\nnerd_fonts = \"off\"\n[hardware]\ngpu_display = \"both\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.box_style, BoxStyle::Square);
+        assert_eq!(cfg.art_position, ArtPosition::Right);
+        assert_eq!(cfg.nerd_fonts, NerdFontSetting::ForceOff);
+        assert_eq!(cfg.hardware.gpu_display, GpuDisplayMode::Both);
+    }
+
+    #[test]
+    fn os_art() {
+        assert_eq!(parse_config("[display]\nos_art = \"auto\"").unwrap().os_art, OsArtSetting::Auto);
+        assert_eq!(parse_config("[display]\nos_art = \"off\"").unwrap().os_art, OsArtSetting::Disabled);
+        assert_eq!(
+            parse_config("[display]\nos_art = \"arch\"").unwrap().os_art,
+            OsArtSetting::Specific("arch".into())
+        );
+    }
+
+    #[test]
+    fn colors_override_theme() {
+        let cfg = parse_config("[colors]\nborder = \"#010203\"\ntheme = \"dracula\"\nart = [\"#ffffff\"]\n").unwrap();
+        assert_eq!(cfg.theme, ThemePreset::Dracula);
+        assert_eq!(cfg.colors.border, ThemeColor::Rgb(1, 2, 3));
+        assert_eq!(cfg.colors.key, ThemePreset::Dracula.colors().2);
+        assert_eq!(cfg.colors.art[0], ThemeColor::Rgb(255, 255, 255));
+        assert!(parse_config("[colors]\nborder = \"#12345\"").is_err());
+    }
 }

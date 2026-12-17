@@ -1,7 +1,7 @@
 // Preview generation for prettyconfig TUI
 // Handles live preview updates and section filtering
 
-use crate::configloader::{Config, CoreToggles, HardwareToggles, NerdFontSetting, ThemePreset, UserspaceToggles};
+use crate::configloader::{ColorConfig, CoreToggles, HardwareToggles, UserspaceToggles};
 use crate::helpers;
 use crate::prettyconfig::navigation::App;
 use crate::visuals::colorcontrol;
@@ -9,38 +9,9 @@ use crate::visuals::renderer::{self, Section};
 
 // Update the preview based on current app state
 pub fn update_preview(app: &mut App) {
-    // Set nerd font override based on current setting
-    helpers::set_nerd_font_override(match app.nerd_fonts {
-        NerdFontSetting::Auto => 0,
-        NerdFontSetting::ForceOn => 1,
-        NerdFontSetting::ForceOff => 2,
-    });
-
-    // Set preview colors based on current theme
-    let (border, title, key, value) = app.theme.colors();
-
-    // Get art colors from theme (or use defaults for Default theme)
-    let art_colors = app.theme.art_colors();
-    let default_art = crate::configloader::DEFAULT_ART_COLORS;
-
-    let preview_colors = crate::configloader::ColorConfig {
-        border,
-        title,
-        key,
-        value,
-        art_1: art_colors.map_or(default_art[0], |a| a[0]),
-        art_2: art_colors.map_or(default_art[1], |a| a[1]),
-        art_3: art_colors.map_or(default_art[2], |a| a[2]),
-        art_4: art_colors.map_or(default_art[3], |a| a[3]),
-        art_5: art_colors.map_or(default_art[4], |a| a[4]),
-        art_6: art_colors.map_or(default_art[5], |a| a[5]),
-        art_7: art_colors.map_or(default_art[6], |a| a[6]),
-        art_8: art_colors.map_or(default_art[7], |a| a[7]),
-    };
-    colorcontrol::set_preview_colors(Some(preview_colors));
-
-    // Set preview box styles
-    renderer::set_preview_box_styles(Some(app.box_style), Some(app.border_line_style));
+    helpers::set_nerd_font_override(app.nerd_fonts);
+    colorcontrol::set_colors(ColorConfig::from_theme(app.theme));
+    renderer::set_box_styles(app.box_style, app.border_line_style);
 
     // Filter sections based on toggles
     let core = filter_core_section(&app.cached_sections.0, &app.core);
@@ -59,40 +30,6 @@ pub fn update_preview(app: &mut App) {
 
     // Generate sections-only preview for image mode
     app.sections_only_lines = renderer::build_sections_lines(&sections, None);
-}
-
-// Detect theme from config colors
-pub fn detect_theme_from_config(config: &Config) -> ThemePreset {
-    let presets = [
-        ThemePreset::Default,
-        ThemePreset::Dracula,
-        ThemePreset::Catppuccin,
-        ThemePreset::Nord,
-        ThemePreset::Gruvbox,
-        ThemePreset::Eldritch,
-        ThemePreset::Kanagawa,
-    ];
-
-    for preset in presets {
-        let (border, _, _, _) = preset.colors();
-        if std::mem::discriminant(&border) == std::mem::discriminant(&config.colors.border) {
-            match (border, config.colors.border) {
-                (crate::configloader::ThemeColor::Rgb(r1, g1, b1), crate::configloader::ThemeColor::Rgb(r2, g2, b2)) => {
-                    if r1 == r2 && g1 == g2 && b1 == b2 {
-                        return preset;
-                    }
-                }
-                (crate::configloader::ThemeColor::Ansi(c1), crate::configloader::ThemeColor::Ansi(c2)) => {
-                    if c1 == c2 {
-                        return preset;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    ThemePreset::Default
 }
 
 // Filter core section based on toggles

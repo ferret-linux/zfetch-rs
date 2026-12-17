@@ -1,11 +1,12 @@
 // Theme presets for zfetch
 // Provides color schemes for UI elements and ASCII art
 
-use crate::configloader::ThemeColor;
+use crate::configloader::{enum_from_str, InvalidValue, ThemeColor};
+use std::str::FromStr;
 
 // Theme presets for theme colors (border, title, key, value)
 // Default uses None to indicate "use terminal's default colors"
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemePreset {
     #[default]
     Default,
@@ -21,20 +22,19 @@ pub enum ThemePreset {
 }
 
 impl ThemePreset {
-    // Parse theme name from string
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            "default" | "tty" | "de" => Some(Self::Default),
-            "dracula" | "dra" | "dr" => Some(Self::Dracula),
-            "catppuccin" | "cat" | "ct" => Some(Self::Catppuccin),
-            "nord" | "nrd" | "nd" => Some(Self::Nord),
-            "gruvbox" | "grv" | "gv" => Some(Self::Gruvbox),
-            "eldritch" | "eld" | "el" => Some(Self::Eldritch),
-            "kanagawa" | "kan" | "kn" => Some(Self::Kanagawa),
-            "rosepine" | "rsp" | "rp" => Some(Self::RosePine),
-            "tokyonight" | "tyn" | "tn" => Some(Self::TokyoNight),
-            "onedark" | "ond" | "od" => Some(Self::OneDark),
-            _ => None,
+    // Canonical config name
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Dracula => "dracula",
+            Self::Catppuccin => "catppuccin",
+            Self::Nord => "nord",
+            Self::Gruvbox => "gruvbox",
+            Self::Eldritch => "eldritch",
+            Self::Kanagawa => "kanagawa",
+            Self::RosePine => "rosepine",
+            Self::TokyoNight => "tokyonight",
+            Self::OneDark => "onedark",
         }
     }
 
@@ -220,3 +220,16 @@ impl ThemePreset {
         }
     }
 }
+
+enum_from_str!(ThemePreset, "one of default, dracula, catppuccin, nord, gruvbox, eldritch, kanagawa, rosepine, tokyonight, onedark", {
+    "default" => Self::Default,
+    "dracula" => Self::Dracula,
+    "catppuccin" => Self::Catppuccin,
+    "nord" => Self::Nord,
+    "gruvbox" => Self::Gruvbox,
+    "eldritch" => Self::Eldritch,
+    "kanagawa" => Self::Kanagawa,
+    "rosepine" | "rose-pine" => Self::RosePine,
+    "tokyonight" | "tokyo-night" => Self::TokyoNight,
+    "onedark" | "one-dark" => Self::OneDark,
+});

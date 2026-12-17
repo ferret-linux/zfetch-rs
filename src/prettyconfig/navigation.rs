@@ -8,7 +8,6 @@ use crate::modules::userspace::ColorSwatchStyle;
 use crate::dostuff;
 use crate::modules::ascii;
 use crate::prettyconfig::helpers::{theme_color_to_ratatui};
-use crate::prettyconfig::preview::detect_theme_from_config;
 use crate::visuals::renderer::Section;
 
 use ratatui::layout::Rect;
@@ -112,17 +111,13 @@ pub struct LayoutRegions {
 
 impl App {
     pub fn from_config(config: &Config) -> Self {
-        let theme = detect_theme_from_config(config);
+        let theme = config.theme;
 
         // Load sections with ALL toggles enabled for preview
-        let mut full_config = config.clone();
-        full_config.core = CoreToggles { os: true, kernel: true, uptime: true, init: true, os_age: true, platform: true };
-        full_config.hardware = HardwareToggles {
-            cpu: true, gpu: true, gpu_display: config.hardware.gpu_display, memory: true, storage: true, battery: true, screen: true,
-        };
-        full_config.userspace = UserspaceToggles {
-            user: true, packages: true, terminal: true, shell: true, wm: true, ui: true, editor: true, terminal_font: true, colors: true,
-            colors_style: config.userspace.colors_style,
+        let full_config = Config {
+            hardware: HardwareToggles { gpu_display: config.hardware.gpu_display, ..HardwareToggles::default() },
+            userspace: UserspaceToggles { colors_style: config.userspace.colors_style, ..UserspaceToggles::default() },
+            ..Config::default()
         };
         let sections = dostuff::load_sections(&full_config);
 
@@ -130,9 +125,9 @@ impl App {
             theme,
             nerd_fonts: config.nerd_fonts,
             os_art: config.os_art.clone(),
-            custom_art: config.custom_art.clone(),
+            custom_art: config.custom_art.as_ref().map(|p| p.display().to_string()),
             image: config.image,
-            image_path: config.image_path.clone(),
+            image_path: config.image_path.as_ref().map(|p| p.display().to_string()),
             box_style: config.box_style,
             border_line_style: config.border_line_style,
             gpu_display: config.hardware.gpu_display,
@@ -174,41 +169,9 @@ impl App {
     }
 
     pub fn get_art_for_preview(&self) -> (Vec<String>, Vec<String>, Option<Vec<String>>) {
-        let wide_logo = ascii::get_wide_logo_lines();
-        let narrow_logo = ascii::get_narrow_logo_lines();
-
-        if let Some(ref custom_path) = self.custom_art {
-            if let Some(custom_art) = ascii::get_custom_art_lines(custom_path) {
-                return (custom_art.clone(), custom_art, None);
-            }
-        }
-
-        let os_name: String = self.cached_sections.0
-            .lines
-            .iter()
-            .find(|(k, _)| k == "OS")
-            .map(|(_, v)| v.clone())
-            .unwrap_or_default();
-
-        match &self.os_art {
-            OsArtSetting::Disabled => (wide_logo, narrow_logo, None),
-            OsArtSetting::Auto => {
-                if let Some(os_logo) = ascii::get_os_logo_lines(&os_name) {
-                    let small_logo = ascii::get_os_logo_lines_small(&os_name);
-                    (os_logo.clone(), os_logo, small_logo)
-                } else {
-                    (wide_logo, narrow_logo, None)
-                }
-            }
-            OsArtSetting::Specific(specific_os) => {
-                if let Some(os_logo) = ascii::get_os_logo_lines(specific_os) {
-                    let small_logo = ascii::get_os_logo_lines_small(specific_os);
-                    (os_logo.clone(), os_logo, small_logo)
-                } else {
-                    (wide_logo, narrow_logo, None)
-                }
-            }
-        }
+        let custom = self.custom_art.as_deref().filter(|p| !p.is_empty()).map(crate::configloader::expand_home_path);
+        let art = ascii::select_art(custom.as_deref(), &self.os_art, crate::modules::core::os_release());
+        (art.wide, art.narrow, art.small)
     }
 
     // Navigation methods
@@ -381,58 +344,24 @@ impl App {
     }
 
     fn reload_sections_for_nerd_fonts(&mut self) {
-        // Set the nerd font override before reloading sections
-        crate::helpers::set_nerd_font_override(match self.nerd_fonts {
-            NerdFontSetting::Auto => 0,
-            NerdFontSetting::ForceOn => 1,
-            NerdFontSetting::ForceOff => 2,
-        });
-
-        // Reload sections with all toggles enabled to get new bar styles
-        let full_config = Config {
-            os_art: self.os_art.clone(),
-            colors: crate::configloader::ColorConfig::default(),
-            custom_art: self.custom_art.clone(),
-            image: self.image,
-            image_path: self.image_path.clone(),
-            art_position: self.art_position,
-            nerd_fonts: self.nerd_fonts,
-            box_style: self.box_style,
-            border_line_style: self.border_line_style,
-            core: CoreToggles { os: true, kernel: true, uptime: true, init: true, os_age: true, platform: true },
-            hardware: HardwareToggles {
-                cpu: true, gpu: true, gpu_display: self.gpu_display, memory: true, storage: true, battery: true, screen: true,
-            },
-            userspace: UserspaceToggles {
-                user: true, packages: true, terminal: true, shell: true, wm: true, ui: true, editor: true, terminal_font: true, colors: true,
-                colors_style: self.colors_style,
-            },
-        };
-        self.cached_sections = dostuff::load_sections(&full_config);
+        crate::helpers::set_nerd_font_override(self.nerd_fonts);
+        self.reload_sections();
     }
 
     fn reload_sections_for_gpu_display(&mut self) {
-        // Reload sections with the new gpu_display mode
-        let full_config = Config {
-            os_art: self.os_art.clone(),
-            colors: crate::configloader::ColorConfig::default(),
-            custom_art: self.custom_art.clone(),
-            image: self.image,
-            image_path: self.image_path.clone(),
-            art_position: self.art_position,
-            nerd_fonts: self.nerd_fonts,
-            box_style: self.box_style,
-            border_line_style: self.border_line_style,
-            core: CoreToggles { os: true, kernel: true, uptime: true, init: true, os_age: true, platform: true },
-            hardware: HardwareToggles {
-                cpu: true, gpu: true, gpu_display: self.gpu_display, memory: true, storage: true, battery: true, screen: true,
-            },
-            userspace: UserspaceToggles {
-                user: true, packages: true, terminal: true, shell: true, wm: true, ui: true, editor: true, terminal_font: true, colors: true,
-                colors_style: self.colors_style,
-            },
+        self.reload_sections();
+    }
+
+    // Re-detect all modules (every toggle on) so the preview can show any combination
+    fn reload_sections(&mut self) {
+        let mut config = Config {
+            hardware: HardwareToggles { gpu_display: self.gpu_display, ..HardwareToggles::default() },
+            userspace: UserspaceToggles { colors_style: self.colors_style, ..UserspaceToggles::default() },
+            core: CoreToggles::default(),
+            ..Config::default()
         };
-        self.cached_sections = dostuff::load_sections(&full_config);
+        config.nerd_fonts = self.nerd_fonts;
+        self.cached_sections = dostuff::load_sections(&config);
     }
 
     // Text editing methods

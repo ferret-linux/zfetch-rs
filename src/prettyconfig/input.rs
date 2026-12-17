@@ -246,21 +246,7 @@ impl App {
     }
 
     pub fn save_config(&mut self) {
-        match save::save_config(
-            self.theme,
-            self.nerd_fonts,
-            &self.os_art,
-            &self.custom_art,
-            self.image,
-            &self.image_path,
-            self.art_position,
-            self.box_style,
-            self.border_line_style,
-            self.gpu_display,
-            &self.core,
-            &self.hardware,
-            &self.userspace,
-        ) {
+        match save::save_config(self) {
             Ok(path) => {
                 self.status_message = Some(format!("Saved to {:?}", path));
                 self.should_exit = true;

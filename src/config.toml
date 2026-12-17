@@ -1,60 +1,37 @@
-## zfetch Configuration
+# zfetch configuration — strict TOML.
+# Every key is optional: delete or comment out anything you don't want to change.
+# Unknown keys or invalid values are reported and the whole file is ignored.
 
 [display]
-## Show OS-specific art instead of default zfetch logo
-## Set to true to auto-detect OS, or specify OS name (e.g. "zodium","arch","gentoo") to force that logo
-# os_art = true
-
-## Custom ASCII art file path. (overrides default and OS art)
-## The file can use {0} through {7} for color placeholders.
-# custom_art = "~/.config/zfetch/my_art.txt"
-## Art position: "left" (default) or "right"
+# Logo: "off" (zfetch logo), "auto" (detected distro), or a distro name such as "arch"
+# os_art = "off"
+# Custom ASCII art file; overrides the logo. Use {0}..{7} as color placeholders.
+# custom_art = "~/.config/zfetch/art.txt"
+# Side of the art/image: "left" or "right"
 # art_position = "left"
-
-
-## Display image instead of ASCII art (uses Kitty graphics protocol)
-## Set to true to always show an image (uses default zfetch image if no path set)
+# Show an image instead of ASCII art (Kitty graphics protocol: kitty, ghostty, wezterm, konsole)
 # image = false
-## Optionally set a custom image path (supports ~ for home directory)
 # image_path = "~/.config/zfetch/image.png"
-
-## Force nerd font icons on or off (overrides auto-detection from terminal font)
-## Set to true to always use nerd font icons, false to never use them
-# nerd_fonts = true
-
-## Box corner style: "rounded" (default) or "square"
+# Nerd Font icons: "auto" (detect from the terminal font), "on" or "off"
+# nerd_fonts = "auto"
+# Box corners: "rounded" or "square"
 # box_style = "rounded"
-
-## Border line style: "solid" (default), "dotted", or "double"
+# Border lines: "solid", "dotted" or "double"
 # border_line_style = "solid"
 
 [colors]
-## Theme preset - sets border, title, key, and value colors.
-## Available: "default", "dracula", "catppuccin", "nord", "gruvbox", "eldritch", "kanagawa", "tokyonight", "onedark"
-## Default uses your terminal's color scheme.
+# Preset: default (terminal palette), dracula, catppuccin, nord, gruvbox, eldritch,
+#         kanagawa, rosepine, tokyonight, onedark
 # theme = "default"
-
-## Individual theme colors - override the presets above (use web hex format)
-# border = "#FF79C6"  # Box borders
-# title = "#FF79C6"   # Section titles
-# key = "#BD93F9"     # Info keys
-# value = "#8BE9FD"   # Info values
-
-## ASCII art colors - maps to {0} through {7} in art files.
-## Default: uses terminal ANSI colors (respects your color scheme).
-## Uncomment and set hex values to override with custom RGB colors.
-
-# art_1 = "#FF0000"   # {0}
-# art_2 = "#FF8000"   # {1}
-# art_3 = "#FFFF00"   # {2}
-# art_4 = "#00FF00"   # {3}
-# art_5 = "#00FFFF"   # {4}
-# art_6 = "#00BFFF"   # {5}
-# art_7 = "#5555FF"   # {6}
-# art_8 = "#AA55FF"   # {7}
+# Per-element overrides (hex)
+# border = "#ff79c6"
+# title  = "#ff79c6"
+# key    = "#bd93f9"
+# value  = "#8be9fd"
+# Art colors for placeholders {0}..{7}; up to 8 entries, missing ones keep the theme's
+# art = ["#ff0000", "#ff8000", "#ffff00", "#00ff00", "#00ffff", "#00bfff", "#5555ff", "#aa55ff"]
 
 [core]
-## Toggle which items to show in Core.
 # os = true
 # kernel = true
 # platform = true
@@ -63,23 +40,17 @@
 # os_age = true
 
 [hardware]
-## Toggle which items to show in Hardware.
-## Note: battery can be set to true on a desktop, will only display if your device is portable.
 # cpu = true
 # gpu = true
-## GPU display mode: "auto" (default), "igpu", "dgpu", or "both"
-## - auto: Shows discrete GPU if present, otherwise integrated GPU
-## - igpu/integrated: Shows only integrated GPU
-## - dgpu/discrete: Shows only discrete GPU
-## - both: Shows both GPUs in tree-style format
-# gpu_display = auto
+# Which GPU to show: "auto" (discrete if present), "igpu", "dgpu" or "both"
+# gpu_display = "auto"
 # memory = true
 # storage = true
+# Only shown on devices with a battery
 # battery = true
 # screen = true
 
 [userspace]
-## Toggle which items to show in Userspace.
 # user = true
 # packages = true
 # terminal = true
@@ -89,5 +60,5 @@
 # editor = true
 # terminal_font = true
 # colors = true
-## Color swatch style: "circle" (default), "ring", or "box"
+# Palette swatch: "circle", "ring" or "box"
 # colors_style = "circle"
