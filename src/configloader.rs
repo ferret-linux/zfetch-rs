@@ -470,10 +470,10 @@ pub fn parse_config(content: &str) -> Result<Config, String> {
 
 // Base config directory per the XDG spec: XDG_CONFIG_HOME only counts when absolute.
 pub fn config_base_dir() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
-        if p.is_absolute() {
-            return Some(p);
-        }
+    if let Some(p) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+        && p.is_absolute()
+    {
+        return Some(p);
     }
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
     Some(PathBuf::from(home).join(".config"))
@@ -505,10 +505,10 @@ pub fn load_config() -> Config {
 
 // Expand a leading `~/` to the home directory
 pub fn expand_home_path(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
     }
     PathBuf::from(path)
 }

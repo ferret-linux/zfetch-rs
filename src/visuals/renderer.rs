@@ -104,13 +104,7 @@ fn is_tree_branch(key: &str) -> bool {
 
 // Display width of one row as build_sections_lines renders it
 fn row_width(key: &str, value: &str) -> usize {
-    let sep = if value.is_empty() {
-        1
-    } else if is_tree_branch(key) {
-        1
-    } else {
-        2
-    };
+    let sep = if value.is_empty() || is_tree_branch(key) { 1 } else { 2 };
     visible_len(key) + sep + visible_len(value)
 }
 

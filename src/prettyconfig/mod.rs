@@ -4,9 +4,9 @@
 mod helpers;
 mod input;
 mod navigation;
-mod prettyconfig;
 mod preview;
 mod render;
 mod save;
+mod tui;
 
-pub use prettyconfig::run;
+pub use tui::run;

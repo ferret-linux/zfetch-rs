@@ -36,10 +36,10 @@ pub fn tidy_release(release: &str) -> &str {
         "noarch",
     ];
     let mut s = release;
-    if let Some((rest, arch)) = s.rsplit_once('.') {
-        if ARCHES.contains(&arch) {
-            s = rest;
-        }
+    if let Some((rest, arch)) = s.rsplit_once('.')
+        && ARCHES.contains(&arch)
+    {
+        s = rest;
     }
     if let Some((rest, tag)) = s.rsplit_once('.') {
         let b = tag.as_bytes();
@@ -47,10 +47,12 @@ pub fn tidy_release(release: &str) -> &str {
             s = rest;
         }
     }
-    if let Some((rest, suffix)) = s.rsplit_once('-') {
-        if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) && rest.contains('.') {
-            s = rest;
-        }
+    if let Some((rest, suffix)) = s.rsplit_once('-')
+        && !suffix.is_empty()
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+        && rest.contains('.')
+    {
+        s = rest;
     }
     s
 }

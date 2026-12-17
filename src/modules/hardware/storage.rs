@@ -64,11 +64,12 @@ pub fn storage() -> Option<String> {
         if !seen.insert(dev.to_string()) {
             continue;
         }
-        if let Some((fsid, t, u)) = fs_stats(&unescape_mount(mnt)) {
-            if t > 0 && seen.insert(format!("fsid:{fsid}")) {
-                total += t;
-                used += u;
-            }
+        if let Some((fsid, t, u)) = fs_stats(&unescape_mount(mnt))
+            && t > 0
+            && seen.insert(format!("fsid:{fsid}"))
+        {
+            total += t;
+            used += u;
         }
     }
 

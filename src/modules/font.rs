@@ -79,12 +79,12 @@ fn last_value(
             let v = v.trim();
             // An empty value resets to the default
             found = (!v.is_empty()).then(|| v.to_string());
-        } else if depth > 0 {
-            if let Some(inc) = include(k, v.trim()) {
-                let inc_path = resolve_path(dir, &inc);
-                if let Some(v) = last_value(&inc_path, key, split, include, depth - 1) {
-                    found = Some(v);
-                }
+        } else if depth > 0
+            && let Some(inc) = include(k, v.trim())
+        {
+            let inc_path = resolve_path(dir, &inc);
+            if let Some(v) = last_value(&inc_path, key, split, include, depth - 1) {
+                found = Some(v);
             }
         }
     }

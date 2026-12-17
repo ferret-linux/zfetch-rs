@@ -325,9 +325,7 @@ fn draw_toggle_grid(
             ("OS Age", app.core.os_age),
         ],
         cols[0],
-        border_color,
-        title_color,
-        key_color,
+        (border_color, title_color, key_color),
     );
 
     draw_toggle_column(
@@ -344,9 +342,7 @@ fn draw_toggle_grid(
             ("Screen", app.hardware.screen),
         ],
         cols[1],
-        border_color,
-        title_color,
-        key_color,
+        (border_color, title_color, key_color),
     );
 
     draw_toggle_column(
@@ -366,9 +362,7 @@ fn draw_toggle_grid(
             ("Colors", app.userspace.colors),
         ],
         cols[2],
-        border_color,
-        title_color,
-        key_color,
+        (border_color, title_color, key_color),
     );
 }
 
@@ -380,9 +374,7 @@ fn draw_toggle_column(
     focus_area: FocusArea,
     items: &[(&str, bool)],
     area: Rect,
-    border_color: Color,
-    title_color: Color,
-    key_color: Color,
+    (border_color, title_color, key_color): (Color, Color, Color),
 ) {
     let focused = app.focus == focus_area;
     let box_border = if focused { title_color } else { border_color };
@@ -614,27 +606,23 @@ fn parse_sgr_sequence(sequence: &str, mut style: Style) -> Style {
                     }
                 }
             }
-            "48" => {
-                if i + 1 < codes.len() {
-                    match codes[i + 1] {
-                        "5" if i + 2 < codes.len() => {
-                            if let Ok(n) = codes[i + 2].parse::<u8>() {
-                                style = style.bg(Color::Indexed(n));
-                            }
-                            i += 2;
-                        }
-                        "2" if i + 4 < codes.len() => {
-                            if let (Ok(r), Ok(g), Ok(b)) =
-                                (codes[i + 2].parse::<u8>(), codes[i + 3].parse::<u8>(), codes[i + 4].parse::<u8>())
-                            {
-                                style = style.bg(Color::Rgb(r, g, b));
-                            }
-                            i += 4;
-                        }
-                        _ => {}
+            "48" if i + 1 < codes.len() => match codes[i + 1] {
+                "5" if i + 2 < codes.len() => {
+                    if let Ok(n) = codes[i + 2].parse::<u8>() {
+                        style = style.bg(Color::Indexed(n));
                     }
+                    i += 2;
                 }
-            }
+                "2" if i + 4 < codes.len() => {
+                    if let (Ok(r), Ok(g), Ok(b)) =
+                        (codes[i + 2].parse::<u8>(), codes[i + 3].parse::<u8>(), codes[i + 4].parse::<u8>())
+                    {
+                        style = style.bg(Color::Rgb(r, g, b));
+                    }
+                    i += 4;
+                }
+                _ => {}
+            },
             _ => {}
         }
         i += 1;

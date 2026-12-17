@@ -18,17 +18,17 @@ pub fn screen() -> Vec<(String, String)> {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
 
     // Niri compositor
-    if desktop == "niri" || std::env::var("NIRI_SOCKET").is_ok() {
-        if let Some(screens) = niri::screen_from_niri() {
-            return screens;
-        }
+    if (desktop == "niri" || std::env::var("NIRI_SOCKET").is_ok())
+        && let Some(screens) = niri::screen_from_niri()
+    {
+        return screens;
     }
 
     // GNOME via D-Bus
-    if desktop.contains("gnome") {
-        if let Some(screens) = gnome::screen_from_gnome_dbus() {
-            return screens;
-        }
+    if desktop.contains("gnome")
+        && let Some(screens) = gnome::screen_from_gnome_dbus()
+    {
+        return screens;
     }
 
     // X11 (under XWayland xrandr reports virtual outputs, so it is the last resort)
