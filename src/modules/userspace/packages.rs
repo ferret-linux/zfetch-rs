@@ -1,6 +1,7 @@
 // Installed package counts for every package manager present on the system.
-// Managers are counted in parallel; all counting is done by reading their databases
-// directly, except nix closures, which are computed once and cached per profile generation.
+// Managers are counted in parallel by reading their databases directly (no subprocesses except
+// nix closures and legacy rpm). Counts are cached against the database's mtime where that
+// reliably changes on every install/removal, and nix closures per profile generation.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -58,6 +59,14 @@ pub fn packages() -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" | "))
 }
 
+// A count that only changes when `db` (a package-per-entry directory, or a database file that is
+// rewritten on every change) is modified: cached against its mtime and size. Not used where
+// changes can bypass that (sqlite WAL, nested per-category directories).
+fn cached_count(db: &Path, count: impl FnOnce(&Path) -> Option<usize>) -> Option<usize> {
+    let key = format!("pkg:{}", db.display());
+    cache::get_or_compute(&key, &cache::file_fingerprint(db), || count(db).map(|c| c.to_string()))?.parse().ok()
+}
+
 fn count_dirs(path: impl AsRef<Path>) -> Option<usize> {
     Some(fs::read_dir(path).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).count())
 }
@@ -91,7 +100,7 @@ fn pacman_db_path(conf: &str) -> PathBuf {
 
 fn pacman() -> Option<usize> {
     let conf = fs::read_to_string("/etc/pacman.conf").unwrap_or_default();
-    count_dirs(pacman_db_path(&conf))
+    cached_count(&pacman_db_path(&conf), |p| count_dirs(p))
 }
 
 // Every installed package (including held and pending-removal ones) has "Status: <want> ok installed"
@@ -100,7 +109,7 @@ fn dpkg_count(status: &[u8]) -> usize {
 }
 
 fn dpkg() -> Option<usize> {
-    Some(dpkg_count(&fs::read("/var/lib/dpkg/status").ok()?))
+    cached_count(Path::new("/var/lib/dpkg/status"), |p| Some(dpkg_count(&fs::read(p).ok()?)))
 }
 
 // Count rows of rpmdb.sqlite's Packages table via the system libsqlite3 (always present on rpm
@@ -191,8 +200,7 @@ fn xbps() -> Option<usize> {
     let pkgdb = fs::read_dir("/var/db/xbps").ok()?.flatten().find(|e| {
         e.file_name().to_string_lossy().starts_with("pkgdb-") && e.file_name().to_string_lossy().ends_with(".plist")
     })?;
-    let content = fs::read(pkgdb.path()).ok()?;
-    Some(memmem::find_iter(&content, b"<string>installed</string>").count())
+    cached_count(&pkgdb.path(), |p| Some(memmem::find_iter(&fs::read(p).ok()?, b"<string>installed</string>").count()))
 }
 
 // /var/db/pkg/<category>/<package>-<version>/
@@ -208,20 +216,21 @@ fn portage() -> Option<usize> {
 }
 
 fn apk() -> Option<usize> {
-    let db = fs::read("/lib/apk/db/installed").ok()?;
-    Some(db.split(|&b| b == b'\n').filter(|l| l.starts_with(b"P:")).count())
+    cached_count(Path::new("/lib/apk/db/installed"), |p| {
+        Some(fs::read(p).ok()?.split(|&b| b == b'\n').filter(|l| l.starts_with(b"P:")).count())
+    })
 }
 
 fn eopkg() -> Option<usize> {
-    count_dirs("/var/lib/eopkg/package")
+    cached_count(Path::new("/var/lib/eopkg/package"), |p| count_dirs(p))
 }
 
 fn slackware() -> Option<usize> {
-    Some(fs::read_dir("/var/lib/pkgtools/packages").ok()?.count())
+    cached_count(Path::new("/var/lib/pkgtools/packages"), |p| Some(fs::read_dir(p).ok()?.count()))
 }
 
 fn opkg() -> Option<usize> {
-    count_files_with_suffix("/usr/lib/opkg/info", b".control")
+    cached_count(Path::new("/usr/lib/opkg/info"), |p| count_files_with_suffix(p, b".control"))
 }
 
 // ---- nix ----
@@ -308,6 +317,20 @@ fn appimages() -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_count_invalidates_when_db_changes() {
+        let dir = std::env::temp_dir().join(format!("zfetch-pkgtest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("a-1.0")).unwrap();
+        fs::create_dir_all(dir.join("b-2.0")).unwrap();
+        assert_eq!(cached_count(&dir, |p| count_dirs(p)), Some(2));
+        // Served from the cache: the counter isn't consulted while the DB is unchanged
+        assert_eq!(cached_count(&dir, |_| Some(99)), Some(2));
+        fs::create_dir_all(dir.join("c-3.0")).unwrap();
+        assert_eq!(cached_count(&dir, |p| count_dirs(p)), Some(3));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn dpkg_status_counting() {
