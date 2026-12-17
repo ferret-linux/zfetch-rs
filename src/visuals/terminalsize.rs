@@ -10,17 +10,17 @@ fn ioctl_size(fd: i32) -> Option<(usize, usize)> {
     (ok && ws.ws_col > 0 && ws.ws_row > 0).then_some((ws.ws_col as usize, ws.ws_row as usize))
 }
 
+// Each of $COLUMNS/$LINES applies on its own (one may be set without the other)
+fn env_size(var: &str) -> Option<usize> {
+    std::env::var(var).ok()?.trim().parse().ok().filter(|&n| n > 0)
+}
+
 pub fn get_terminal_size() -> (usize, usize) {
     static SIZE: OnceLock<(usize, usize)> = OnceLock::new();
     *SIZE.get_or_init(|| {
         [libc::STDOUT_FILENO, libc::STDERR_FILENO, libc::STDIN_FILENO]
             .into_iter()
             .find_map(ioctl_size)
-            .or_else(|| {
-                let cols = std::env::var("COLUMNS").ok()?.parse().ok()?;
-                let rows = std::env::var("LINES").ok()?.parse().ok()?;
-                Some((cols, rows))
-            })
-            .unwrap_or((80, 24))
+            .unwrap_or_else(|| (env_size("COLUMNS").unwrap_or(80), env_size("LINES").unwrap_or(24)))
     })
 }
