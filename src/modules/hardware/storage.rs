@@ -1,135 +1,98 @@
-use std::fs;
-
-use memchr::memchr_iter;
-use memchr::memmem;
+use std::collections::HashSet;
+use std::ffi::CString;
 
 use crate::helpers::create_bar;
 
-// Get storage usage for all physical disks using statvfs syscall.
-// Reads /proc/mounts and uses statvfs for each real filesystem - much faster than spawning df
-pub fn storage() -> String {
-    let mut total_bytes: u64 = 0;
-    let mut used_bytes: u64 = 0;
-    let mut seen_devices = std::collections::HashSet::new();
+// Filesystems that never hold user data (images, pseudo filesystems)
+const SKIP_FSTYPES: &[&str] = &["squashfs", "iso9660", "udf", "erofs", "overlay", "tmpfs", "devtmpfs", "ramfs"];
 
-    // Read /proc/mounts as bytes for SIMD-accelerated parsing
-    if let Ok(content) = fs::read("/proc/mounts") {
-        let mut start = 0;
-        for end in memchr_iter(b'\n', &content) {
-            let line = &content[start..end];
-            start = end + 1;
-
-            // Find first space (device ends here)
-            let Some(space1) = memchr::memchr(b' ', line) else {
-                continue;
-            };
-            let device = &line[..space1];
-
-            // Find second space (mount point ends here)
-            let rest = &line[space1 + 1..];
-            let Some(space2) = memchr::memchr(b' ', rest) else {
-                continue;
-            };
-            let mount_point_bytes = &rest[..space2];
-
-            // Filter for real disks: starts with /dev/ and not loop devices
-            if device.len() < 5
-                || &device[..5] != b"/dev/"
-                || memmem::find(device, b"/loop").is_some()
-            {
-                continue;
-            }
-
-            let Ok(device_str) = std::str::from_utf8(device) else {
-                continue;
-            };
-            let Ok(mount_point) = std::str::from_utf8(mount_point_bytes) else {
-                continue;
-            };
-
-            // Avoid double counting if device mounted multiple times
-            if !seen_devices.insert(device_str.to_string()) {
-                continue;
-            }
-
-            // Use statvfs syscall to get filesystem stats
-            if let Some((total, used)) = get_fs_stats(mount_point) {
-                total_bytes += total;
-                used_bytes += used;
-            }
-        }
-    }
-
-    if total_bytes > 0 {
-        let usage_percent = (used_bytes as f64 / total_bytes as f64) * 100.0;
-        let bar = create_bar(usage_percent);
-
-        // Convert to GB (decimal: 1 GB = 1,000,000,000 bytes)
-        let used_gb = used_bytes as f64 / 1_000_000_000.0;
-        let total_gb = total_bytes as f64 / 1_000_000_000.0;
-
-        // Use TB for total if >= 1000GB, frees up horizontal line space
-        if total_gb >= 1000.0 {
-            let total_tb = total_gb / 1000.0;
-            // Trim .00 if it's a whole number (e.g., 1.00TB -> 1TB)
-            let total_str = if (total_tb - total_tb.floor()).abs() < 0.05 {
-                format!("{}TB", total_tb.floor() as u64)
-            } else {
-                format!("{:.1}TB", total_tb)
-            };
-            let used_str = if used_gb >= 900.0 {
-                let used_tb = used_gb / 1000.0;
-                if (used_tb - used_tb.floor()).abs() < 0.05 {
-                    format!("{}TB", used_tb.floor() as u64)
-                } else {
-                    format!("{:.1}TB", used_tb)
-                }
-            } else {
-                format!("{:.0}GB", used_gb)
-            };
-            return format!("{} {}/{}", bar, used_str, total_str);
-        }
-
-        let used_str = if used_gb >= 900.0 {
-            let used_tb = used_gb / 1000.0;
-            if (used_tb - used_tb.floor()).abs() < 0.05 {
-                format!("{}TB", used_tb.floor() as u64)
-            } else {
-                format!("{:.1}TB", used_tb)
-            }
+// /proc/mounts escapes space, tab, newline and backslash as octal (\040 ...)
+fn unescape_mount(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && b.get(i + 1..i + 4).is_some_and(|o| o.iter().all(|c| (b'0'..=b'7').contains(c))) {
+            out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
+            i += 4;
         } else {
-            format!("{:.0}GB", used_gb)
-        };
-        return format!("{} {}/{:.0}GB", bar, used_str, total_gb);
+            out.push(b[i]);
+            i += 1;
+        }
     }
-    "unknown".to_string()
+    String::from_utf8_lossy(&out).into_owned()
 }
 
-// Get filesystem stats using statvfs syscall
-// Returns (total_bytes, used_bytes) or None on failure
-fn get_fs_stats(path: &str) -> Option<(u64, u64)> {
-    use std::ffi::CString;
-    use std::mem::MaybeUninit;
-
+// (fsid, total bytes, used bytes)
+fn fs_stats(path: &str) -> Option<(u64, u64, u64)> {
     let c_path = CString::new(path).ok()?;
-    let mut stat: MaybeUninit<libc::statvfs> = MaybeUninit::uninit();
-
-    // SAFETY: statvfs is a standard POSIX syscall, c_path is valid null-terminated string
-    let result = unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) };
-
-    if result != 0 {
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: valid NUL-terminated path and statvfs buffer
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut st) } != 0 {
         return None;
     }
+    let bs = st.f_frsize as u64;
+    let total = st.f_blocks as u64 * bs;
+    let used = (st.f_blocks as u64).saturating_sub(st.f_bfree as u64) * bs;
+    Some((st.f_fsid as u64, total, used))
+}
 
-    // SAFETY: statvfs succeeded, stat is now initialized
-    let stat = unsafe { stat.assume_init() };
+// Decimal size with a unit that keeps it short: "535GB", "1.9TB"
+pub fn format_size(bytes: u64) -> String {
+    let gb = bytes as f64 / 1e9;
+    if gb >= 999.5 {
+        let tb = gb / 1000.0;
+        if tb >= 9.95 || (tb - tb.round()).abs() < 0.05 { format!("{:.0}TB", tb) } else { format!("{:.1}TB", tb) }
+    } else {
+        format!("{:.0}GB", gb)
+    }
+}
 
-    let block_size = stat.f_frsize as u64;
-    let total_blocks = stat.f_blocks as u64;
-    let free_blocks = stat.f_bfree as u64;
+// Combined usage of all mounted block-device filesystems, each counted once
+pub fn storage() -> Option<String> {
+    let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
+    let mut seen = HashSet::new();
+    let (mut total, mut used) = (0u64, 0u64);
 
-    let total = total_blocks * block_size;
-    let used = (total_blocks - free_blocks) * block_size;
+    for line in mounts.lines() {
+        let mut f = line.split(' ');
+        let (Some(dev), Some(mnt), Some(fstype)) = (f.next(), f.next(), f.next()) else { continue };
+        if !dev.starts_with("/dev/") || dev.starts_with("/dev/loop") || SKIP_FSTYPES.contains(&fstype) {
+            continue;
+        }
+        // The same filesystem mounted several times (bind mounts, btrfs subvolumes) shares a fsid/device
+        if !seen.insert(dev.to_string()) {
+            continue;
+        }
+        if let Some((fsid, t, u)) = fs_stats(&unescape_mount(mnt)) {
+            if t > 0 && seen.insert(format!("fsid:{fsid}")) {
+                total += t;
+                used += u;
+            }
+        }
+    }
 
-    Some((total, used))
+    (total > 0).then(|| {
+        format!("{} {}/{}", create_bar(used as f64 * 100.0 / total as f64), format_size(used), format_size(total))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescape() {
+        assert_eq!(unescape_mount("/mnt/My\\040Disk"), "/mnt/My Disk");
+        assert_eq!(unescape_mount("/plain"), "/plain");
+        assert_eq!(unescape_mount("/a\\134b"), "/a\\b");
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(format_size(535_000_000_000), "535GB");
+        assert_eq!(format_size(2_000_398_934_016), "2TB");
+        assert_eq!(format_size(1_920_000_000_000), "1.9TB");
+        assert_eq!(format_size(12_400_000_000_000), "12TB");
+    }
 }

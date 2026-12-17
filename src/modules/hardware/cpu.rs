@@ -1,91 +1,81 @@
-use std::fs;
+use std::io::Read;
 
-use memchr::memmem;
+use crate::helpers::{read_first_line, read_trimmed};
 
-use crate::cache;
-use crate::helpers::read_first_line;
-
-// Get the CPU model name with boost clock.
-// Uses persistent cache to avoid repeated /proc reads.
-pub fn cpu() -> String {
-    // Check cache first (unless --refresh was passed)
-    if let Some(cached) = cache::get_cached_cpu() {
-        return cached;
-    }
-
-    // No cache hit, fetch fresh value
-    let result = cpu_fresh();
-
-    // Cache the result for next time
-    cache::cache_cpu(&result);
-
-    result
+// The first CPU's entry of /proc/cpuinfo. Reading only the first chunk is ~15x faster than the
+// whole file on many-core machines (the kernel formats every CPU, sampling frequencies).
+fn cpuinfo_head() -> Option<String> {
+    let mut f = std::fs::File::open("/proc/cpuinfo").ok()?;
+    let mut buf = vec![0u8; 8192];
+    let n = f.read(&mut buf).ok()?;
+    buf.truncate(n);
+    String::from_utf8(buf).ok()
 }
 
-// Fetch CPU info fresh (no cache)
-// Uses byte-level parsing with memchr for speed
-fn cpu_fresh() -> String {
-    let model = fs::read("/proc/cpuinfo").ok().and_then(|content| {
-        // Find "model name" using SIMD search
-        let needle = b"model name";
-        let pos = memmem::find(&content, needle)?;
-        let after_needle = &content[pos + needle.len()..];
+fn field<'a>(cpuinfo: &'a str, key: &str) -> Option<&'a str> {
+    cpuinfo.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        (k.trim() == key).then(|| v.trim()).filter(|v| !v.is_empty())
+    })
+}
 
-        // Find the ':' separator
-        let colon_pos = memchr::memchr(b':', after_needle)?;
-        let after_colon = &after_needle[colon_pos + 1..];
+// "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics" -> "AMD Ryzen 7 7840HS"
+// "Intel(R) Core(TM) i9-14900HX" -> "Intel Core i9-14900HX"
+pub fn clean_cpu_name(raw: &str) -> String {
+    let mut words = Vec::new();
+    for w in raw.split_whitespace() {
+        let lw = w.to_ascii_lowercase();
+        // Integrated graphics or clock speed suffixes end the model name
+        if matches!(lw.as_str(), "with" | "w/" | "@") {
+            break;
+        }
+        let w = w.replace("(R)", "").replace("(r)", "").replace("(TM)", "").replace("(tm)", "");
+        if w.is_empty() || matches!(lw.as_str(), "cpu" | "processor") || lw.ends_with("-core") {
+            continue;
+        }
+        words.push(w);
+    }
+    words.join(" ")
+}
 
-        // Find end of line
-        let line_end = memchr::memchr(b'\n', after_colon).unwrap_or(after_colon.len());
-        let name_bytes = &after_colon[..line_end];
+fn model_name() -> Option<String> {
+    let info = cpuinfo_head()?;
+    if let Some(name) = field(&info, "model name").or_else(|| field(&info, "Model Name")).or_else(|| field(&info, "cpu model")) {
+        return Some(clean_cpu_name(name));
+    }
+    // ARM boards often only expose the SoC/board name
+    field(&info, "Hardware")
+        .map(str::to_string)
+        .or_else(|| read_trimmed("/proc/device-tree/model").map(|m| m.trim_end_matches('\0').to_string()))
+        .or_else(|| field(&info, "uarch").map(str::to_string))
+}
 
-        // Convert to string and process
-        let name = std::str::from_utf8(name_bytes).ok()?;
-        let words: Vec<&str> = name.split_whitespace().collect();
+// CPU model, logical CPU count and max clock, e.g. "Intel Core i9-14900HX (32) @ 5.60GHz"
+pub fn cpu() -> Option<String> {
+    let model = model_name()?;
+    // SAFETY: sysconf has no preconditions
+    let threads = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    let mut out = model;
+    if threads > 0 {
+        out.push_str(&format!(" ({threads})"));
+    }
+    let max_khz = read_first_line("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq").and_then(|s| s.trim().parse::<u64>().ok());
+    if let Some(khz) = max_khz.filter(|&k| k > 0) {
+        out.push_str(&format!(" @ {:.2}GHz", khz as f64 / 1e6));
+    }
+    Some(out)
+}
 
-        // Find where GPU info or clock speed starts (e.g., "with Radeon Graphics", "w/ Intel UHD", "@ 2.80GHz")
-        let gpu_start = words
-            .iter()
-            .position(|&w| w.eq_ignore_ascii_case("with") || w.eq_ignore_ascii_case("w/") || w == "@");
-        let words = match gpu_start {
-            Some(idx) => &words[..idx],
-            None => &words[..],
-        };
+#[cfg(test)]
+mod tests {
+    use super::clean_cpu_name;
 
-        Some(
-            words
-                .iter()
-                .map(|w| {
-                    w.replace("(R)", "")
-                     .replace("(TM)", "")
-                     .replace("(C)", "")
-                })
-                .filter(|w| {
-                    !w.ends_with("-Core")
-                        && w != "Processor"
-                        && w != "AMD"
-                        && w != "Intel"
-                        && w != "Apple"
-                        && !w.is_empty()
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
-    });
-
-    let model = match model {
-        Some(m) => m,
-        None => return "unknown".to_string(),
-    };
-
-    // Get boost clock from cpufreq (in kHz)
-    let boost_clock = read_first_line("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
-        .and_then(|khz_str| khz_str.parse::<u64>().ok())
-        .map(|khz| {
-            let ghz = khz as f64 / 1_000_000.0;
-            format!(" @ {:.2}GHz", ghz)
-        })
-        .unwrap_or_default();
-
-    format!("{}{}", model, boost_clock)
+    #[test]
+    fn names() {
+        assert_eq!(clean_cpu_name("Intel(R) Core(TM) i9-14900HX"), "Intel Core i9-14900HX");
+        assert_eq!(clean_cpu_name("AMD Ryzen 9 7950X 16-Core Processor"), "AMD Ryzen 9 7950X");
+        assert_eq!(clean_cpu_name("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics"), "AMD Ryzen 7 7840HS");
+        assert_eq!(clean_cpu_name("Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz"), "Intel Core i7-8700");
+        assert_eq!(clean_cpu_name("Intel(R) Core(TM) Ultra 7 155H"), "Intel Core Ultra 7 155H");
+    }
 }

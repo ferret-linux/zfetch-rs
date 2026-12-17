@@ -1,4 +1,4 @@
-use std::process::Command;
+use crate::helpers::{command_output, COMMAND_TIMEOUT};
 
 use super::{format_display_str, format_screens};
 
@@ -6,22 +6,18 @@ use super::{format_display_str, format_screens};
 pub fn screen_from_gnome_dbus() -> Option<Vec<(String, String)>> {
     // Query Mutter's DisplayConfig D-Bus interface for monitor information
     // This works on native GNOME Wayland sessions
-    let output = Command::new("gdbus")
-        .args([
+    let output = command_output(
+        "gdbus",
+        &[
             "call",
             "--session",
             "--dest=org.gnome.Mutter.DisplayConfig",
             "--object-path=/org/gnome/Mutter/DisplayConfig",
             "--method=org.gnome.Mutter.DisplayConfig.GetCurrentState",
-        ])
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+        ],
+        COMMAND_TIMEOUT,
+    )?;
+    let stdout = String::from_utf8_lossy(&output);
     let mut screens: Vec<(bool, String)> = Vec::new();
 
     // The D-Bus output format for each mode is a tuple:

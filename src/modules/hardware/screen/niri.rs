@@ -1,4 +1,4 @@
-use std::process::Command;
+use crate::helpers::{command_output, COMMAND_TIMEOUT};
 
 use memchr::memchr_iter;
 use memchr::memmem;
@@ -7,16 +7,8 @@ use super::{format_display_str, format_screens};
 
 // Parse niri msg outputs
 pub fn screen_from_niri() -> Option<Vec<(String, String)>> {
-    let output = Command::new("niri")
-        .args(["msg", "outputs"])
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    let stdout = &output.stdout;
+    let output = command_output("niri", &["msg", "outputs"], COMMAND_TIMEOUT)?;
+    let stdout = &output;
     let mut screens: Vec<(bool, String)> = Vec::new();
     let mut current_is_portrait = false;
     let mut is_first = true;

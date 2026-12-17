@@ -104,15 +104,42 @@ struct DrmModeGetProperty {
     count_enum_blobs: u32,
 }
 
-// DRM ioctl numbers
-const DRM_IOCTL_MODE_GETCONNECTOR: libc::Ioctl = 0xc05064a7u32 as libc::Ioctl;
-const DRM_IOCTL_MODE_GETENCODER: libc::Ioctl = 0xc01464a6u32 as libc::Ioctl;
-const DRM_IOCTL_MODE_GETCRTC: libc::Ioctl = 0xc06864a1u32 as libc::Ioctl;
-const DRM_IOCTL_MODE_GETPLANERESOURCES: libc::Ioctl = 0xc01064b5u32 as libc::Ioctl;
-const DRM_IOCTL_MODE_GETPLANE: libc::Ioctl = 0xc02064b6u32 as libc::Ioctl;
-const DRM_IOCTL_MODE_OBJ_GETPROPERTIES: libc::Ioctl = 0xc02064b9u32 as libc::Ioctl;
-const DRM_IOCTL_MODE_GETPROPERTY: libc::Ioctl = 0xc04064aau32 as libc::Ioctl;
-const DRM_IOCTL_SET_CLIENT_CAP: libc::Ioctl = 0x4010640du32 as libc::Ioctl;
+// DRM ioctl numbers: _IOWR('d', nr, T) / _IOW('d', nr, T). The encoding differs per architecture.
+#[cfg(any(target_arch = "powerpc", target_arch = "powerpc64", target_arch = "mips", target_arch = "mips64", target_arch = "sparc64"))]
+const fn ioc(write_only: bool, nr: u32, size: usize) -> libc::Ioctl {
+    // dir: 3 bits at 29 (READ=2, WRITE=4); size: 13 bits
+    let dir: u32 = if write_only { 4 } else { 6 };
+    ((dir << 29) | ((size as u32 & 0x1fff) << 16) | ((b'd' as u32) << 8) | nr) as libc::Ioctl
+}
+
+#[cfg(not(any(target_arch = "powerpc", target_arch = "powerpc64", target_arch = "mips", target_arch = "mips64", target_arch = "sparc64")))]
+const fn ioc(write_only: bool, nr: u32, size: usize) -> libc::Ioctl {
+    // dir: 2 bits at 30 (WRITE=1, READ=2); size: 14 bits
+    let dir: u32 = if write_only { 1 } else { 3 };
+    ((dir << 30) | ((size as u32 & 0x3fff) << 16) | ((b'd' as u32) << 8) | nr) as libc::Ioctl
+}
+
+const DRM_IOCTL_SET_CLIENT_CAP: libc::Ioctl = ioc(true, 0x0d, 16);
+const DRM_IOCTL_MODE_GETCRTC: libc::Ioctl = ioc(false, 0xa1, std::mem::size_of::<DrmModeGetCrtc>());
+const DRM_IOCTL_MODE_GETENCODER: libc::Ioctl = ioc(false, 0xa6, std::mem::size_of::<DrmModeGetEncoder>());
+const DRM_IOCTL_MODE_GETCONNECTOR: libc::Ioctl = ioc(false, 0xa7, std::mem::size_of::<DrmModeGetConnector>());
+const DRM_IOCTL_MODE_GETPROPERTY: libc::Ioctl = ioc(false, 0xaa, std::mem::size_of::<DrmModeGetProperty>());
+const DRM_IOCTL_MODE_GETPLANERESOURCES: libc::Ioctl = ioc(false, 0xb5, std::mem::size_of::<DrmModeGetPlaneRes>());
+const DRM_IOCTL_MODE_GETPLANE: libc::Ioctl = ioc(false, 0xb6, std::mem::size_of::<DrmModeGetPlane>());
+const DRM_IOCTL_MODE_OBJ_GETPROPERTIES: libc::Ioctl = ioc(false, 0xb9, std::mem::size_of::<DrmModeObjGetProperties>());
+
+// The values the kernel headers give on x86_64 (guards the struct layouts above)
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(DRM_IOCTL_MODE_GETCONNECTOR as u32 == 0xc05064a7);
+    assert!(DRM_IOCTL_MODE_GETENCODER as u32 == 0xc01464a6);
+    assert!(DRM_IOCTL_MODE_GETCRTC as u32 == 0xc06864a1);
+    assert!(DRM_IOCTL_MODE_GETPLANERESOURCES as u32 == 0xc01064b5);
+    assert!(DRM_IOCTL_MODE_GETPLANE as u32 == 0xc02064b6);
+    assert!(DRM_IOCTL_MODE_OBJ_GETPROPERTIES as u32 == 0xc02064b9);
+    assert!(DRM_IOCTL_MODE_GETPROPERTY as u32 == 0xc04064aa);
+    assert!(DRM_IOCTL_SET_CLIENT_CAP as u32 == 0x4010640d);
+};
 
 // DRM object types
 const DRM_MODE_OBJECT_PLANE: u32 = 0xeeeeeeee;
@@ -204,215 +231,100 @@ fn get_crtc_rotation(fd: i32, crtc_id: u32, plane_ids: &[u32]) -> u64 {
     DRM_MODE_ROTATE_0
 }
 
-// Get screen info using DRM ioctl - much faster than spawning subprocesses
+// Plane IDs of a card (needed to look up rotation)
+fn plane_ids(fd: i32) -> Vec<u32> {
+    let mut res = DrmModeGetPlaneRes { plane_id_ptr: 0, count_planes: 0 };
+    if unsafe { libc::ioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &mut res) } < 0 || res.count_planes == 0 {
+        return Vec::new();
+    }
+    let mut ids = vec![0u32; res.count_planes as usize];
+    res.plane_id_ptr = ids.as_mut_ptr() as u64;
+    if unsafe { libc::ioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &mut res) } < 0 {
+        return Vec::new();
+    }
+    ids.truncate(res.count_planes as usize);
+    ids
+}
+
+// Active mode of a connector: (mode, crtc id), or None if the output is off
+fn active_mode(fd: i32, connector_id: u32) -> Option<(DrmModeModeinfo, u32)> {
+    let mut conn: DrmModeGetConnector = unsafe { std::mem::zeroed() };
+    conn.connector_id = connector_id;
+    // With all counts zero the kernel only fills in the scalar fields (incl. encoder_id)
+    if unsafe { libc::ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut conn) } < 0 || conn.encoder_id == 0 {
+        return None;
+    }
+    let mut encoder = DrmModeGetEncoder { encoder_id: conn.encoder_id, encoder_type: 0, crtc_id: 0, possible_crtcs: 0, possible_clones: 0 };
+    if unsafe { libc::ioctl(fd, DRM_IOCTL_MODE_GETENCODER, &mut encoder) } < 0 || encoder.crtc_id == 0 {
+        return None;
+    }
+    let mut crtc: DrmModeGetCrtc = unsafe { std::mem::zeroed() };
+    crtc.crtc_id = encoder.crtc_id;
+    if unsafe { libc::ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &mut crtc) } < 0 || crtc.mode_valid == 0 {
+        return None;
+    }
+    Some((crtc.mode, encoder.crtc_id))
+}
+
+// Exact refresh rate from the mode timings, rounded to the nearest Hz
+fn refresh_hz(mode: &DrmModeModeinfo) -> u64 {
+    const INTERLACE: u32 = 1 << 4;
+    const DBLSCAN: u32 = 1 << 5;
+    let (htotal, vtotal) = (mode.htotal as u64, mode.vtotal as u64);
+    if htotal == 0 || vtotal == 0 {
+        return mode.vrefresh as u64;
+    }
+    let mut num = mode.clock as u64 * 1000;
+    let mut den = htotal * vtotal;
+    if mode.flags & INTERLACE != 0 {
+        num *= 2;
+    }
+    if mode.flags & DBLSCAN != 0 {
+        den *= 2;
+    }
+    if mode.vscan > 1 {
+        den *= mode.vscan as u64;
+    }
+    (num + den / 2) / den
+}
+
+// Get screen info using DRM ioctls on every card - no subprocess needed.
+// Hybrid laptops drive outputs from both GPUs (e.g. eDP on the iGPU, HDMI on the dGPU).
 pub fn screen_from_drm() -> Option<Vec<(String, String)>> {
-    // On hybrid GPU systems, card0 may be the iGPU with no active displays.
-    // Collect all connected entries in one pass, then open the matching card fd.
-    let all_entries: Vec<_> = fs::read_dir("/sys/class/drm")
-        .ok()?
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name();
-            let n = name.to_string_lossy();
-            // Only connector entries, no Writeback
-            if n.contains("Writeback") || !n.contains('-') {
-                return false;
-            }
-            fs::read_to_string(e.path().join("status"))
-                .map(|s| s.trim() == "connected")
-                .unwrap_or(false)
-        })
-        .collect();
-
-    if all_entries.is_empty() {
-        return None;
-    }
-
-    // Derive card number from first connected entry (e.g. "card1-eDP-1" -> "card1")
-    let card_prefix = {
-        let name = all_entries[0].file_name();
-        let n = name.to_string_lossy();
-        let dash = n.find('-')?;
-        format!("{}-", &n[..dash])
-    };
-    let card_num: u32 = card_prefix
-        .trim_start_matches("card")
-        .trim_end_matches('-')
-        .parse()
-        .ok()?;
-    let fd = File::open(format!("/dev/dri/card{}", card_num)).ok()?;
-    let raw_fd = fd.as_raw_fd();
-
-    // Enable universal planes once — required for rotation property access
-    let cap: [u64; 2] = [2, 1];
-    unsafe { libc::ioctl(raw_fd, DRM_IOCTL_SET_CLIENT_CAP, cap.as_ptr()) };
-
-    // Fetch plane IDs once — reused for every connector's rotation check
-    let plane_ids: Vec<u32> = {
-        let mut res = DrmModeGetPlaneRes { plane_id_ptr: 0, count_planes: 0 };
-        let mut ids = Vec::new();
-        if unsafe { libc::ioctl(raw_fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &mut res) } >= 0
-            && res.count_planes > 0
-        {
-            ids = vec![0u32; res.count_planes as usize];
-            res.plane_id_ptr = ids.as_mut_ptr() as u64;
-            if unsafe { libc::ioctl(raw_fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &mut res) } < 0 {
-                ids.clear();
-            }
-        }
-        ids
-    };
-
     let mut screens: Vec<(bool, String)> = Vec::new();
+    let mut cards: std::collections::BTreeMap<String, Vec<(String, u32)>> = Default::default();
 
-    // Reuse already-collected connected entries — no second read_dir
-    for entry in &all_entries {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-
-        if !name_str.starts_with(&card_prefix) || name_str.contains("Writeback") {
+    for entry in fs::read_dir("/sys/class/drm").ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some((card, connector)) = name.split_once('-') else { continue };
+        if !card.starts_with("card") || connector.starts_with("Writeback") {
             continue;
         }
-
         let path = entry.path();
-        let Ok(status) = fs::read_to_string(path.join("status")) else {
-            continue;
-        };
-
-        if status.trim() != "connected" {
+        if fs::read_to_string(path.join("status")).map(|s| s.trim() != "connected").unwrap_or(true) {
             continue;
         }
-
-        // Get connector_id from sysfs
-        let connector_id: u32 = match fs::read_to_string(path.join("connector_id"))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-        {
-            Some(id) => id,
-            None => continue,
-        };
-
-        // Get connector info via DRM ioctl
-        let mut conn = DrmModeGetConnector {
-            encoders_ptr: 0,
-            modes_ptr: 0,
-            props_ptr: 0,
-            prop_values_ptr: 0,
-            count_modes: 0,
-            count_props: 0,
-            count_encoders: 0,
-            encoder_id: 0,
-            connector_id,
-            connector_type: 0,
-            connector_type_id: 0,
-            connection: 0,
-            mm_width: 0,
-            mm_height: 0,
-            subpixel: 0,
-            _pad: 0,
-        };
-
-        // First ioctl call to get counts
-        if unsafe { libc::ioctl(raw_fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut conn) } < 0 {
-            continue;
-        }
-
-        if conn.count_modes == 0 {
-            continue;
-        }
-
-        // Only modes buffer is used — encoder/prop buffers required by kernel but values discarded
-        let mut modes: Vec<DrmModeModeinfo> = vec![DrmModeModeinfo::default(); conn.count_modes as usize];
-        let mut encoders: Vec<u32> = vec![0u32; conn.count_encoders as usize];
-        let mut props: Vec<u32> = vec![0u32; conn.count_props as usize];
-        let mut prop_values: Vec<u64> = vec![0u64; conn.count_props as usize];
-
-        conn.modes_ptr = modes.as_mut_ptr() as u64;
-        conn.encoders_ptr = encoders.as_mut_ptr() as u64;
-        conn.props_ptr = props.as_mut_ptr() as u64;
-        conn.prop_values_ptr = prop_values.as_mut_ptr() as u64;
-
-        // Second ioctl call to get actual data
-        if unsafe { libc::ioctl(raw_fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut conn) } < 0 {
-            continue;
-        }
-
-        // Get CRTC ID via encoder to get current mode and rotation
-        let mut crtc_id: u32 = 0;
-        if conn.encoder_id != 0 {
-            let mut encoder = DrmModeGetEncoder {
-                encoder_id: conn.encoder_id,
-                encoder_type: 0,
-                crtc_id: 0,
-                possible_crtcs: 0,
-                possible_clones: 0,
-            };
-            if unsafe { libc::ioctl(raw_fd, DRM_IOCTL_MODE_GETENCODER, &mut encoder) } >= 0 {
-                crtc_id = encoder.crtc_id;
-            }
-        }
-
-        // Skip if no CRTC (display not active)
-        if crtc_id == 0 {
-            continue;
-        }
-
-        // Get the current mode from CRTC (the actually active mode, not just preferred)
-        let mut crtc = DrmModeGetCrtc {
-            set_connectors_ptr: 0,
-            count_connectors: 0,
-            crtc_id,
-            fb_id: 0,
-            x: 0,
-            y: 0,
-            gamma_size: 0,
-            mode_valid: 0,
-            mode: DrmModeModeinfo::default(),
-        };
-
-        if unsafe { libc::ioctl(raw_fd, DRM_IOCTL_MODE_GETCRTC, &mut crtc) } < 0 {
-            continue;
-        }
-
-        // If CRTC has no valid mode, skip (shouldn't happen for connected displays)
-        if crtc.mode_valid == 0 {
-            continue;
-        }
-
-        let mode = &crtc.mode;
-
-        // Check rotation from CRTC's plane
-        let rotation = get_crtc_rotation(raw_fd, crtc_id, &plane_ids);
-
-        let is_primary = name_str.contains("eDP");
-
-        // Determine portrait mode: 90° or 270° rotation, or physical portrait panel
-        let is_portrait = (rotation & (DRM_MODE_ROTATE_90 | DRM_MODE_ROTATE_270)) != 0
-            || mode.vdisplay > mode.hdisplay;
-
-        // Calculate refresh rate from timing parameters if vrefresh is 0 or missing
-        // Formula: refresh = (clock * 1000) / (htotal * vtotal)
-        // clock is in kHz, so multiply by 1000 to get Hz
-        let refresh = if mode.vrefresh > 0 {
-            mode.vrefresh
-        } else if mode.htotal > 0 && mode.vtotal > 0 {
-            let htotal = mode.htotal as u64;
-            let vtotal = mode.vtotal as u64;
-            let clock = mode.clock as u64;
-            // clock is in kHz, multiply by 1000 to get Hz, then divide by total pixels
-            ((clock * 1000) / (htotal * vtotal)) as u32
-        } else {
-            0
-        };
-
-        let res = format!("{}x{}", mode.hdisplay, mode.vdisplay);
-        let display_str = format_display_str(is_portrait, &res, refresh as u64);
-        screens.push((is_primary, display_str));
+        let Some(id) = fs::read_to_string(path.join("connector_id")).ok().and_then(|s| s.trim().parse().ok()) else { continue };
+        cards.entry(card.to_string()).or_default().push((connector.to_string(), id));
     }
 
-    if screens.is_empty() {
-        return None;
+    for (card, connectors) in &cards {
+        let Ok(file) = File::open(format!("/dev/dri/{card}")) else { continue };
+        let fd = file.as_raw_fd();
+        // Universal planes are needed to read the rotation property
+        let cap: [u64; 2] = [2, 1];
+        unsafe { libc::ioctl(fd, DRM_IOCTL_SET_CLIENT_CAP, cap.as_ptr()) };
+        let planes = plane_ids(fd);
+
+        for (connector, id) in connectors {
+            let Some((mode, crtc_id)) = active_mode(fd, *id) else { continue };
+            let rotation = get_crtc_rotation(fd, crtc_id, &planes);
+            let is_portrait = (rotation & (DRM_MODE_ROTATE_90 | DRM_MODE_ROTATE_270)) != 0 || mode.vdisplay > mode.hdisplay;
+            let res = format!("{}x{}", mode.hdisplay, mode.vdisplay);
+            let is_primary = connector.starts_with("eDP") || connector.starts_with("LVDS") || connector.starts_with("DSI");
+            screens.push((is_primary, format_display_str(is_portrait, &res, refresh_hz(&mode))));
+        }
     }
 
-    Some(format_screens(screens))
+    (!screens.is_empty()).then(|| format_screens(screens))
 }

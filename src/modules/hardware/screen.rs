@@ -3,7 +3,7 @@ mod gnome;
 mod niri;
 mod xrandr;
 
-use crate::helpers::get_cached_is_nerd_font;
+use crate::helpers::icon;
 
 // Get screen resolution and refresh rate
 // Returns a Vec of (key, value) pairs for each monitor, primary first
@@ -11,11 +11,6 @@ use crate::helpers::get_cached_is_nerd_font;
 pub fn screen() -> Vec<(String, String)> {
     // Try DRM ioctl first - fastest method (~200µs vs ~5ms for subprocess)
     if let Some(screens) = drm::screen_from_drm() {
-        return screens;
-    }
-
-    // Try xrandr (works on X11 and XWayland)
-    if let Some(screens) = xrandr::screen_from_xrandr() {
         return screens;
     }
 
@@ -38,23 +33,20 @@ pub fn screen() -> Vec<(String, String)> {
         }
     }
 
-    vec![]
+    // X11 (under XWayland xrandr reports virtual outputs, so it is the last resort)
+    xrandr::screen_from_xrandr().unwrap_or_default()
 }
 
 // Shared by all screen backends — builds the display string with icon
 pub(super) fn format_display_str(is_portrait: bool, res: &str, refresh: u64) -> String {
-    let icon = if is_portrait {
-        if get_cached_is_nerd_font() { "󰆡" } else { "Portrait" }
-    } else {
-        if get_cached_is_nerd_font() { "󰏠" } else { "Landscape" }
-    };
-    format!("{} {} @ {}Hz", icon, res, refresh)
+    let orientation = if is_portrait { icon("󰆡", "Portrait") } else { icon("󰏠", "Landscape") };
+    format!("{orientation} {res} @ {refresh}Hz")
 }
 
 // Format screens list into the output format (primary first, tree-style for multiple)
 pub(super) fn format_screens(mut screens: Vec<(bool, String)>) -> Vec<(String, String)> {
     // Sort so primary monitor comes first
-    screens.sort_by(|a, b| b.0.cmp(&a.0));
+    screens.sort_by_key(|s| !s.0);
 
     if screens.len() == 1 {
         return vec![("Display".to_string(), screens[0].1.clone())];

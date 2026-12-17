@@ -1,4 +1,4 @@
-use std::process::Command;
+use crate::helpers::{command_output, COMMAND_TIMEOUT};
 
 use memchr::memchr_iter;
 use memchr::memmem;
@@ -7,16 +7,8 @@ use super::{format_display_str, format_screens};
 
 // Parse xrandr --current output
 pub fn screen_from_xrandr() -> Option<Vec<(String, String)>> {
-    let output = Command::new("xrandr")
-        .arg("--current")
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    let stdout = &output.stdout;
+    let output = command_output("xrandr", &["--current"], COMMAND_TIMEOUT)?;
+    let stdout = &output;
     let mut screens: Vec<(bool, String)> = Vec::new();
     let mut current_is_primary = false;
     let mut current_is_portrait = false;

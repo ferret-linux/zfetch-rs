@@ -1,13 +1,15 @@
-pub mod cpu;
-pub mod gpu;
-pub mod memory;
-pub mod storage;
-pub mod battery;
-pub mod screen;
+// Hardware information: CPU, GPU, memory, storage, battery, displays.
 
+mod battery;
+mod cpu;
+mod gpu;
+mod memory;
+mod screen;
+mod storage;
+
+pub use battery::battery;
 pub use cpu::cpu;
-pub use gpu::{gpu, format_gpu_display, GpuInfo};
+pub use gpu::{format_gpu_display, gpu};
 pub use memory::memory;
-pub use storage::storage;
-pub use battery::laptop_battery;
 pub use screen::screen;
+pub use storage::storage;
