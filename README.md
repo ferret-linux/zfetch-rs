@@ -14,18 +14,50 @@ Why use zfetch ?
 
 | Argument | Description |
 |----------|-------------|
-| `-o, --os [name]` | Display OS art instead of the zfetch logo. Optionally specify an OS name to force that logo (e.g. `--os arch`) |
-| `-i, --image [path]` | Display an image instead of ASCII art using Kitty graphics protocol. Optionally specify image path |
-| `-c, --config` | Launch the TUI configuration editor |
-| `-r, --refresh` | Force refresh of cached values (OS name and GPU) |
-| `-u, --update` | Update config file to latest version while preserving user settings |
+| `-o, --os [DISTRO]` | Show distro art: auto-detected, or a specific one (e.g. `--os arch`) |
+| `-i, --image [PATH]` | Show an image instead of ASCII art (Kitty graphics protocol: kitty, ghostty, wezterm, konsole). Optional path |
+| `-c, --config` | Open the interactive config editor |
+| `-r, --refresh` | Re-detect cached values (GPU, shell version, desktop shell, font lookups) |
+| `--print-config` | Print the default, fully commented config file |
+| `-v, --version` | Print the version |
 
 ## Configuration
-Configuration can be done either through the TUI interface or in the config file.
 
-The config file is located at `~/.config/zfetch/config.toml` and is created automatically on first run.
+Configure through the editor (`zfetch -c`) or by hand in `~/.config/zfetch/config.toml`
+(`$XDG_CONFIG_HOME/zfetch/config.toml`). The file is optional and every key in it is optional.
 
-The default config can also be found in `src/config.toml`.
+To start from the commented defaults:
+
+```sh
+mkdir -p ~/.config/zfetch && zfetch --print-config > ~/.config/zfetch/config.toml
+```
+
+The file is strict TOML: an unknown key or an invalid value is reported with its line and column,
+and zfetch falls back to the defaults rather than guessing. A short example:
+
+```toml
+[display]
+os_art = "auto"          # "off", "auto", or a distro name such as "arch"
+box_style = "square"     # "rounded" | "square"
+nerd_fonts = "auto"      # "auto" | "on" | "off"
+
+[colors]
+theme = "catppuccin"
+key = "#cba6f7"          # per-element override
+art = ["#f38ba8", "#fab387"]
+
+[hardware]
+gpu_display = "both"     # "auto" | "igpu" | "dgpu" | "both"
+battery = false
+```
+
+The config editor writes back into your file and keeps your comments and any settings it doesn't manage.
+
+## Cache
+
+Values that are expensive to detect are kept in `~/.cache/zfetch/cache`. Each one is tied to what it was
+computed from (boot ID, the shell binary, the terminal's config, the login session), so it is refreshed
+automatically when that changes. `zfetch -r` forces a refresh.
 
 ## Contributing
 
