@@ -190,6 +190,28 @@ pub enum AnsiColor {
 }
 
 impl AnsiColor {
+    // Palette index (0-15) to color; out-of-range codes fall back to white
+    pub const fn from_code(code: u8) -> Self {
+        match code {
+            0 => Self::Black,
+            1 => Self::Red,
+            2 => Self::Green,
+            3 => Self::Yellow,
+            4 => Self::Blue,
+            5 => Self::Magenta,
+            6 => Self::Cyan,
+            8 => Self::BrightBlack,
+            9 => Self::BrightRed,
+            10 => Self::BrightGreen,
+            11 => Self::BrightYellow,
+            12 => Self::BrightBlue,
+            13 => Self::BrightMagenta,
+            14 => Self::BrightCyan,
+            15 => Self::BrightWhite,
+            _ => Self::White,
+        }
+    }
+
     // Get the ANSI foreground color code
     #[inline]
     const fn fg_code(self) -> u8 {
