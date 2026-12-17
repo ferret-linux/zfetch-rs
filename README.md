@@ -17,7 +17,7 @@ Why use zfetch ?
 | `-o, --os [DISTRO]` | Show distro art: auto-detected, or a specific one (e.g. `--os arch`) |
 | `-i, --image [PATH]` | Show an image instead of ASCII art (Kitty graphics protocol: kitty, ghostty, wezterm, konsole). Optional path |
 | `-c, --config` | Open the interactive config editor |
-| `-r, --refresh` | Re-detect cached values (GPU, shell version, desktop shell, font lookups) |
+| `-r, --refresh` | Re-detect cached values (GPU, shell version, WM/desktop shell, font, package counts) |
 | `--print-config` | Print the default, fully commented config file |
 | `-v, --version` | Print the version |
 

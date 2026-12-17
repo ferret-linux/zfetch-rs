@@ -24,7 +24,7 @@ struct Args {
     #[arg(short = 'o', long = "os", num_args = 0..=1, default_missing_value = "auto", value_name = "DISTRO")]
     os_art: Option<String>,
 
-    /// Re-detect cached values (CPU, GPU, OS install date, shell/font info)
+    /// Re-detect cached values (GPU, shell version, WM/desktop shell, font, package counts)
     #[arg(short = 'r', long = "refresh")]
     refresh: bool,
 
