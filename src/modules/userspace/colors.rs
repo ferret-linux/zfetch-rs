@@ -1,4 +1,4 @@
-use crate::configloader::{enum_from_str, InvalidValue};
+use crate::configloader::{InvalidValue, enum_from_str};
 use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

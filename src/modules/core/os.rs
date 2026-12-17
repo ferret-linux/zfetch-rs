@@ -76,7 +76,9 @@ mod tests {
 
     #[test]
     fn parse_os_release() {
-        let r = OsRelease::parse("NAME=\"Fedora Linux\"\nID=fedora\nPRETTY_NAME=\"Fedora Linux 42 (Workstation \\\"Edition\\\")\"\n# c\nID_LIKE='rhel centos'\n");
+        let r = OsRelease::parse(
+            "NAME=\"Fedora Linux\"\nID=fedora\nPRETTY_NAME=\"Fedora Linux 42 (Workstation \\\"Edition\\\")\"\n# c\nID_LIKE='rhel centos'\n",
+        );
         assert_eq!(r.id.as_deref(), Some("fedora"));
         assert_eq!(r.id_like, ["rhel", "centos"]);
         assert_eq!(r.pretty_name.as_deref(), Some("Fedora Linux 42 (Workstation \"Edition\")"));

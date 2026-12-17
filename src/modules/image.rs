@@ -71,7 +71,11 @@ pub fn render(path: Option<&Path>, cols: u16, rows: u16) -> Result<Vec<u8>, Stri
 
     if is_png(&data) && !needs_inline_transfer() {
         // The terminal reads the file itself: only the path goes through the tty
-        let _ = write!(out, "\x1b_Ga=T,q=2,f=100,t=f,c={cols},r={rows};{}\x1b\\", B64.encode(abs.as_os_str().as_encoded_bytes()));
+        let _ = write!(
+            out,
+            "\x1b_Ga=T,q=2,f=100,t=f,c={cols},r={rows};{}\x1b\\",
+            B64.encode(abs.as_os_str().as_encoded_bytes())
+        );
     } else if is_png(&data) {
         png_inline(&mut out, &data, cols, rows);
     } else {

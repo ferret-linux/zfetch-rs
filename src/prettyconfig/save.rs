@@ -3,9 +3,9 @@
 
 use std::path::PathBuf;
 
-use toml_edit::{value, DocumentMut, Item, Table};
+use toml_edit::{DocumentMut, Item, Table, value};
 
-use crate::configloader::{config_file_path, OsArtSetting, DEFAULT_CONFIG};
+use crate::configloader::{DEFAULT_CONFIG, OsArtSetting, config_file_path};
 use crate::prettyconfig::navigation::App;
 
 fn table<'a>(doc: &'a mut DocumentMut, name: &str) -> &'a mut Table {
@@ -106,7 +106,8 @@ pub fn save_config(app: &App) -> Result<PathBuf, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_CONFIG.to_string(),
         Err(e) => return Err(format!("could not read {}: {e}", path.display())),
     };
-    let mut doc: DocumentMut = existing.parse().map_err(|e| format!("{} is not valid TOML, fix or remove it first:\n{e}", path.display()))?;
+    let mut doc: DocumentMut =
+        existing.parse().map_err(|e| format!("{} is not valid TOML, fix or remove it first:\n{e}", path.display()))?;
     apply(&mut doc, app);
 
     if let Some(dir) = path.parent() {

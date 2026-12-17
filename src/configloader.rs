@@ -189,7 +189,7 @@ impl ArtPosition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpuDisplayMode {
     #[default]
-    Auto,       // dGPU if present, else iGPU
+    Auto, // dGPU if present, else iGPU
     Integrated, // only the integrated GPU
     Discrete,   // only the discrete GPU
     Both,       // both, tree-style
@@ -465,9 +465,7 @@ impl FileConfig {
 
 // Parse config text. Errors carry the line/column and a description of the problem.
 pub fn parse_config(content: &str) -> Result<Config, String> {
-    toml_edit::de::from_str::<FileConfig>(content)
-        .map_err(|e| e.to_string().trim_end().to_string())?
-        .resolve()
+    toml_edit::de::from_str::<FileConfig>(content).map_err(|e| e.to_string().trim_end().to_string())?.resolve()
 }
 
 // Base config directory per the XDG spec: XDG_CONFIG_HOME only counts when absolute.
@@ -557,10 +555,7 @@ mod tests {
     fn os_art() {
         assert_eq!(parse_config("[display]\nos_art = \"auto\"").unwrap().os_art, OsArtSetting::Auto);
         assert_eq!(parse_config("[display]\nos_art = \"off\"").unwrap().os_art, OsArtSetting::Disabled);
-        assert_eq!(
-            parse_config("[display]\nos_art = \"arch\"").unwrap().os_art,
-            OsArtSetting::Specific("arch".into())
-        );
+        assert_eq!(parse_config("[display]\nos_art = \"arch\"").unwrap().os_art, OsArtSetting::Specific("arch".into()));
     }
 
     #[test]

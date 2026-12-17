@@ -76,10 +76,7 @@ fn store() -> &'static Mutex<Store> {
         let entries = if FORCE_REFRESH.load(Ordering::Relaxed) {
             HashMap::new()
         } else {
-            cache_file()
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .map(|c| parse(&c))
-                .unwrap_or_default()
+            cache_file().and_then(|p| std::fs::read_to_string(p).ok()).map(|c| parse(&c)).unwrap_or_default()
         };
         Mutex::new(Store { entries, dirty: false })
     })
@@ -155,9 +152,7 @@ pub fn flush() {
 pub fn boot_id() -> &'static str {
     static BOOT_ID: OnceLock<String> = OnceLock::new();
     BOOT_ID.get_or_init(|| {
-        std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default()
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map(|s| s.trim().to_string()).unwrap_or_default()
     })
 }
 

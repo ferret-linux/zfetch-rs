@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use crate::visuals::renderer::{build_box, build_sections_lines, join_side_by_side, sections_size, Section};
+use crate::visuals::renderer::{Section, build_box, build_sections_lines, join_side_by_side, sections_size};
 use crate::visuals::terminalsize::get_terminal_size;
 
 pub fn draw_image_layout(sections: &[Section], image_path: Option<&Path>, art_right: bool) {

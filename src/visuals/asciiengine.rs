@@ -262,18 +262,12 @@ pub trait ApplyTerminalColor {
 impl ApplyTerminalColor for str {
     #[inline]
     fn with_rgb(&self, r: u8, g: u8, b: u8) -> ColoredText<'_> {
-        ColoredText {
-            text: self,
-            escape: EscapeCode::from_rgb(r, g, b),
-        }
+        ColoredText { text: self, escape: EscapeCode::from_rgb(r, g, b) }
     }
 
     #[inline]
     fn with_ansi(&self, color: AnsiColor) -> ColoredText<'_> {
-        ColoredText {
-            text: self,
-            escape: EscapeCode::from_ansi(color),
-        }
+        ColoredText { text: self, escape: EscapeCode::from_ansi(color) }
     }
 }
 
@@ -299,11 +293,7 @@ impl<'a> AsciiArtColorizer<'a> {
             escapes[i] = if bold { color.escape_bold() } else { color.escape() };
         }
 
-        Self {
-            lines: art.lines(),
-            escapes,
-            num_colors,
-        }
+        Self { lines: art.lines(), escapes, num_colors }
     }
 
     // Colorize a single line by replacing placeholders with ANSI codes

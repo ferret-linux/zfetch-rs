@@ -2,12 +2,13 @@
 // Contains FocusArea enum, App struct, and navigation methods
 
 use crate::configloader::{
-    ArtPosition, BorderLineStyle, BoxStyle, Config, CoreToggles, GpuDisplayMode, HardwareToggles, NerdFontSetting, OsArtSetting, ThemePreset, UserspaceToggles,
+    ArtPosition, BorderLineStyle, BoxStyle, Config, CoreToggles, GpuDisplayMode, HardwareToggles, NerdFontSetting,
+    OsArtSetting, ThemePreset, UserspaceToggles,
 };
-use crate::modules::userspace::ColorSwatchStyle;
 use crate::dostuff;
 use crate::modules::ascii;
-use crate::prettyconfig::helpers::{theme_color_to_ratatui};
+use crate::modules::userspace::ColorSwatchStyle;
+use crate::prettyconfig::helpers::theme_color_to_ratatui;
 use crate::visuals::renderer::Section;
 
 use ratatui::layout::Rect;
@@ -373,11 +374,7 @@ impl App {
 
     pub fn finish_editing(&mut self) {
         self.editing = false;
-        let value = if self.edit_buffer.is_empty() {
-            None
-        } else {
-            Some(self.edit_buffer.clone())
-        };
+        let value = if self.edit_buffer.is_empty() { None } else { Some(self.edit_buffer.clone()) };
 
         match self.focus {
             // Source is always index 1 when visible (only shown for Custom Art or Image)

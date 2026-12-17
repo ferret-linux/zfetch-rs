@@ -105,14 +105,26 @@ struct DrmModeGetProperty {
 }
 
 // DRM ioctl numbers: _IOWR('d', nr, T) / _IOW('d', nr, T). The encoding differs per architecture.
-#[cfg(any(target_arch = "powerpc", target_arch = "powerpc64", target_arch = "mips", target_arch = "mips64", target_arch = "sparc64"))]
+#[cfg(any(
+    target_arch = "powerpc",
+    target_arch = "powerpc64",
+    target_arch = "mips",
+    target_arch = "mips64",
+    target_arch = "sparc64"
+))]
 const fn ioc(write_only: bool, nr: u32, size: usize) -> libc::Ioctl {
     // dir: 3 bits at 29 (READ=2, WRITE=4); size: 13 bits
     let dir: u32 = if write_only { 4 } else { 6 };
     ((dir << 29) | ((size as u32 & 0x1fff) << 16) | ((b'd' as u32) << 8) | nr) as libc::Ioctl
 }
 
-#[cfg(not(any(target_arch = "powerpc", target_arch = "powerpc64", target_arch = "mips", target_arch = "mips64", target_arch = "sparc64")))]
+#[cfg(not(any(
+    target_arch = "powerpc",
+    target_arch = "powerpc64",
+    target_arch = "mips",
+    target_arch = "mips64",
+    target_arch = "sparc64"
+)))]
 const fn ioc(write_only: bool, nr: u32, size: usize) -> libc::Ioctl {
     // dir: 2 bits at 30 (WRITE=1, READ=2); size: 14 bits
     let dir: u32 = if write_only { 1 } else { 3 };
@@ -218,9 +230,7 @@ fn get_crtc_rotation(fd: i32, crtc_id: u32, plane_ids: &[u32]) -> u64 {
                 continue;
             }
 
-            let name = std::str::from_utf8(&prop.name)
-                .unwrap_or("")
-                .trim_end_matches('\0');
+            let name = std::str::from_utf8(&prop.name).unwrap_or("").trim_end_matches('\0');
 
             if name == "rotation" {
                 return prop_values[i];
@@ -254,7 +264,13 @@ fn active_mode(fd: i32, connector_id: u32) -> Option<(DrmModeModeinfo, u32)> {
     if unsafe { libc::ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut conn) } < 0 || conn.encoder_id == 0 {
         return None;
     }
-    let mut encoder = DrmModeGetEncoder { encoder_id: conn.encoder_id, encoder_type: 0, crtc_id: 0, possible_crtcs: 0, possible_clones: 0 };
+    let mut encoder = DrmModeGetEncoder {
+        encoder_id: conn.encoder_id,
+        encoder_type: 0,
+        crtc_id: 0,
+        possible_crtcs: 0,
+        possible_clones: 0,
+    };
     if unsafe { libc::ioctl(fd, DRM_IOCTL_MODE_GETENCODER, &mut encoder) } < 0 || encoder.crtc_id == 0 {
         return None;
     }
@@ -304,7 +320,9 @@ pub fn screen_from_drm() -> Option<Vec<(String, String)>> {
         if fs::read_to_string(path.join("status")).map(|s| s.trim() != "connected").unwrap_or(true) {
             continue;
         }
-        let Some(id) = fs::read_to_string(path.join("connector_id")).ok().and_then(|s| s.trim().parse().ok()) else { continue };
+        let Some(id) = fs::read_to_string(path.join("connector_id")).ok().and_then(|s| s.trim().parse().ok()) else {
+            continue;
+        };
         cards.entry(card.to_string()).or_default().push((connector.to_string(), id));
     }
 
@@ -319,9 +337,11 @@ pub fn screen_from_drm() -> Option<Vec<(String, String)>> {
         for (connector, id) in connectors {
             let Some((mode, crtc_id)) = active_mode(fd, *id) else { continue };
             let rotation = get_crtc_rotation(fd, crtc_id, &planes);
-            let is_portrait = (rotation & (DRM_MODE_ROTATE_90 | DRM_MODE_ROTATE_270)) != 0 || mode.vdisplay > mode.hdisplay;
+            let is_portrait =
+                (rotation & (DRM_MODE_ROTATE_90 | DRM_MODE_ROTATE_270)) != 0 || mode.vdisplay > mode.hdisplay;
             let res = format!("{}x{}", mode.hdisplay, mode.vdisplay);
-            let is_primary = connector.starts_with("eDP") || connector.starts_with("LVDS") || connector.starts_with("DSI");
+            let is_primary =
+                connector.starts_with("eDP") || connector.starts_with("LVDS") || connector.starts_with("DSI");
             screens.push((is_primary, format_display_str(is_portrait, &res, refresh_hz(&mode))));
         }
     }

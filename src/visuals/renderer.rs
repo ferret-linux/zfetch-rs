@@ -28,11 +28,12 @@ struct BoxChars {
 fn box_chars() -> BoxChars {
     let (box_style, line_style) = *BOX_STYLES.read().unwrap_or_else(|e| e.into_inner());
     // Double lines get double corners, except rounded boxes (no rounded double corners exist)
-    let (top_left, top_right, bottom_left, bottom_right) = if line_style == BorderLineStyle::Double && box_style == BoxStyle::Square {
-        box_style.corners_double()
-    } else {
-        box_style.corners()
-    };
+    let (top_left, top_right, bottom_left, bottom_right) =
+        if line_style == BorderLineStyle::Double && box_style == BoxStyle::Square {
+            box_style.corners_double()
+        } else {
+            box_style.corners()
+        };
     let (horizontal, vertical) = line_style.lines();
     BoxChars { top_left, top_right, bottom_left, bottom_right, horizontal, vertical }
 }
@@ -103,7 +104,13 @@ fn is_tree_branch(key: &str) -> bool {
 
 // Display width of one row as build_sections_lines renders it
 fn row_width(key: &str, value: &str) -> usize {
-    let sep = if value.is_empty() { 1 } else if is_tree_branch(key) { 1 } else { 2 };
+    let sep = if value.is_empty() {
+        1
+    } else if is_tree_branch(key) {
+        1
+    } else {
+        2
+    };
     visible_len(key) + sep + visible_len(value)
 }
 
@@ -190,7 +197,8 @@ fn build_sections_fitted(sections: &[Section], target_width: Option<usize>, max_
                     format!("{}: ", color_key(k))
                 };
                 let room = inner_w.saturating_sub(visible_len(&key_part));
-                let value = if visible_len(v) > room && !v.contains('\x1b') { truncate_to_width(v, room) } else { v.clone() };
+                let value =
+                    if visible_len(v) > room && !v.contains('\x1b') { truncate_to_width(v, room) } else { v.clone() };
                 format!("{key_part}{}", color_value(&value))
             })
             .collect();
@@ -230,7 +238,13 @@ fn side_by_side(art: &[String], sections_box: &[String], art_right: bool) -> Vec
 // 1. art beside the sections (wide art, else small, else narrow - whichever fits and isn't taller)
 // 2. art stacked above the sections (small, else narrow) if tall enough
 // 3. sections only (values truncated to the terminal width)
-pub fn draw_layout(wide: &[String], narrow: &[String], sections: &[Section], small: Option<&[String]>, art_right: bool) -> String {
+pub fn draw_layout(
+    wide: &[String],
+    narrow: &[String],
+    sections: &[Section],
+    small: Option<&[String]>,
+    art_right: bool,
+) -> String {
     let (term_w, term_h) = get_terminal_size();
     let (content_w, sections_h) = sections_size(sections);
     let sections_box_w = content_w + 4;
@@ -278,7 +292,10 @@ mod tests {
     fn boxes_are_rectangular() {
         let s = vec![
             Section::new("Core", vec![("OS".into(), "Arch Linux".into()), ("Kernel".into(), "6.12".into())]),
-            Section::new("Hardware", vec![("GPUs".into(), String::new()), ("╰─".into(), "NVIDIA GeForce RTX 4070".into())]),
+            Section::new(
+                "Hardware",
+                vec![("GPUs".into(), String::new()), ("╰─".into(), "NVIDIA GeForce RTX 4070".into())],
+            ),
         ];
         let lines = build_sections_lines(&s, None);
         let w = visible_len(&lines[0]);

@@ -38,12 +38,12 @@ fn gpu_display_name(mode: GpuDisplayMode) -> &'static str {
 }
 
 use ratatui::{
+    Frame,
     layout::{Constraint, HorizontalAlignment, Layout, Rect},
     style::{Color, Modifier, Style},
     symbols::border,
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
-    Frame,
 };
 
 /// Main draw function - renders the entire UI
@@ -51,12 +51,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let (border_color, title_color, key_color, value_color) = app.colors();
     let area = frame.area();
 
-    let main_chunks = Layout::vertical([
-        Constraint::Length(24),
-        Constraint::Min(10),
-        Constraint::Length(1),
-    ])
-    .split(area);
+    let main_chunks =
+        Layout::vertical([Constraint::Length(24), Constraint::Min(10), Constraint::Length(1)]).split(area);
 
     draw_settings_panel(frame, app, main_chunks[0], border_color, title_color, key_color, value_color);
     draw_preview_panel(frame, app, main_chunks[1], border_color, title_color);
@@ -93,19 +89,10 @@ fn draw_settings_panel(
         height: area.height.saturating_sub(2),
     };
 
-    let rows = Layout::vertical([
-        Constraint::Length(9),
-        Constraint::Length(1),
-        Constraint::Min(11),
-    ])
-    .split(inner);
+    let rows = Layout::vertical([Constraint::Length(9), Constraint::Length(1), Constraint::Min(11)]).split(inner);
 
     // Split top row horizontally: General (50%) | Art (50%)
-    let top_cols = Layout::horizontal([
-        Constraint::Percentage(50),
-        Constraint::Percentage(50),
-    ])
-    .split(rows[0]);
+    let top_cols = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(rows[0]);
 
     draw_general_box(frame, app, top_cols[0], border_color, title_color, key_color, value_color);
     draw_art_box(frame, app, top_cols[1], border_color, title_color, key_color, value_color);
@@ -197,8 +184,8 @@ fn draw_general_box(
     let style = if selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
     let color_style_name = match app.colors_style {
         crate::modules::userspace::ColorSwatchStyle::Circle => "Circle",
-        crate::modules::userspace::ColorSwatchStyle::Ring   => "Ring",
-        crate::modules::userspace::ColorSwatchStyle::Box    => "Box",
+        crate::modules::userspace::ColorSwatchStyle::Ring => "Ring",
+        crate::modules::userspace::ColorSwatchStyle::Box => "Box",
     };
     let line = Line::from(vec![
         Span::styled("Color Style: ", style.fg(key_color)),
@@ -226,11 +213,7 @@ fn draw_art_box(
         .borders(Borders::ALL)
         .border_set(border::ROUNDED)
         .border_style(Style::default().fg(box_border))
-        .title(Line::from(vec![
-            Span::raw(" "),
-            Span::styled("Art", Style::default().fg(title_color)),
-            Span::raw(" "),
-        ]))
+        .title(Line::from(vec![Span::raw(" "), Span::styled("Art", Style::default().fg(title_color)), Span::raw(" ")]))
         .title_alignment(HorizontalAlignment::Center);
 
     frame.render_widget(block, area);
@@ -251,7 +234,13 @@ fn draw_art_box(
     // Mode (index 0) → Built-in / Custom Art / Image
     let selected = focused && app.index == 0;
     let style = if selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
-    let mode_label = if app.image { "Image" } else if builtin { "Built-in" } else { "Custom Art" };
+    let mode_label = if app.image {
+        "Image"
+    } else if builtin {
+        "Built-in"
+    } else {
+        "Custom Art"
+    };
     let line = Line::from(vec![
         Span::styled("Mode:        ", style.fg(key_color)),
         Span::styled(format!("◀ {:^12} ▶", mode_label), style.fg(value_color)),
@@ -260,11 +249,7 @@ fn draw_art_box(
 
     // Index 1 row: OS Art sub-setting (Built-in) or Source path (Custom Art / Image)
     let selected = focused && app.index == 1;
-    let style = if selected {
-        Style::default().add_modifier(Modifier::REVERSED)
-    } else {
-        Style::default()
-    };
+    let style = if selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
     if builtin {
         // OS Art (index 1) — Disabled / Auto when in Built-in mode
         let os_art_label = match &app.os_art {
@@ -318,47 +303,73 @@ fn draw_toggle_grid(
     title_color: Color,
     key_color: Color,
 ) {
-    let cols = Layout::horizontal([
-        Constraint::Percentage(33),
-        Constraint::Percentage(34),
-        Constraint::Percentage(33),
-    ])
-    .split(area);
+    let cols = Layout::horizontal([Constraint::Percentage(33), Constraint::Percentage(34), Constraint::Percentage(33)])
+        .split(area);
 
     // Store regions for mouse hit-testing
     app.layout.core_box = cols[0];
     app.layout.hardware_box = cols[1];
     app.layout.userspace_box = cols[2];
 
-    draw_toggle_column(frame, app, "Core", FocusArea::Core, &[
-        ("OS", app.core.os),
-        ("Kernel", app.core.kernel),
-        ("Platform", app.core.platform),
-        ("Uptime", app.core.uptime),
-        ("Init", app.core.init),
-        ("OS Age", app.core.os_age),
-    ], cols[0], border_color, title_color, key_color);
+    draw_toggle_column(
+        frame,
+        app,
+        "Core",
+        FocusArea::Core,
+        &[
+            ("OS", app.core.os),
+            ("Kernel", app.core.kernel),
+            ("Platform", app.core.platform),
+            ("Uptime", app.core.uptime),
+            ("Init", app.core.init),
+            ("OS Age", app.core.os_age),
+        ],
+        cols[0],
+        border_color,
+        title_color,
+        key_color,
+    );
 
-    draw_toggle_column(frame, app, "Hardware", FocusArea::Hardware, &[
-        ("CPU", app.hardware.cpu),
-        ("GPU", app.hardware.gpu),
-        ("Memory", app.hardware.memory),
-        ("Storage", app.hardware.storage),
-        ("Battery", app.hardware.battery),
-        ("Screen", app.hardware.screen),
-    ], cols[1], border_color, title_color, key_color);
+    draw_toggle_column(
+        frame,
+        app,
+        "Hardware",
+        FocusArea::Hardware,
+        &[
+            ("CPU", app.hardware.cpu),
+            ("GPU", app.hardware.gpu),
+            ("Memory", app.hardware.memory),
+            ("Storage", app.hardware.storage),
+            ("Battery", app.hardware.battery),
+            ("Screen", app.hardware.screen),
+        ],
+        cols[1],
+        border_color,
+        title_color,
+        key_color,
+    );
 
-    draw_toggle_column(frame, app, "Userspace", FocusArea::Userspace, &[
-        ("User", app.userspace.user),
-        ("Packages", app.userspace.packages),
-        ("Terminal", app.userspace.terminal),
-        ("Shell", app.userspace.shell),
-        ("WM", app.userspace.wm),
-        ("UI", app.userspace.ui),
-        ("Editor", app.userspace.editor),
-        ("Term Font", app.userspace.terminal_font),
-        ("Colors", app.userspace.colors),
-    ], cols[2], border_color, title_color, key_color);
+    draw_toggle_column(
+        frame,
+        app,
+        "Userspace",
+        FocusArea::Userspace,
+        &[
+            ("User", app.userspace.user),
+            ("Packages", app.userspace.packages),
+            ("Terminal", app.userspace.terminal),
+            ("Shell", app.userspace.shell),
+            ("WM", app.userspace.wm),
+            ("UI", app.userspace.ui),
+            ("Editor", app.userspace.editor),
+            ("Term Font", app.userspace.terminal_font),
+            ("Colors", app.userspace.colors),
+        ],
+        cols[2],
+        border_color,
+        title_color,
+        key_color,
+    );
 }
 
 /// Draw a single toggle column
@@ -380,11 +391,7 @@ fn draw_toggle_column(
         .borders(Borders::ALL)
         .border_set(border::ROUNDED)
         .border_style(Style::default().fg(box_border))
-        .title(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(title, Style::default().fg(title_color)),
-            Span::raw(" "),
-        ]))
+        .title(Line::from(vec![Span::raw(" "), Span::styled(title, Style::default().fg(title_color)), Span::raw(" ")]))
         .title_alignment(HorizontalAlignment::Center);
 
     frame.render_widget(block, area);
@@ -402,73 +409,39 @@ fn draw_toggle_column(
         }
 
         let selected = focused && app.index == i;
-        let style = if selected {
-            Style::default().add_modifier(Modifier::REVERSED)
-        } else {
-            Style::default()
-        };
+        let style = if selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
 
         let checkbox = if *enabled { "[x]" } else { "[ ]" };
-        let line = Line::from(vec![
-            Span::styled(format!("{} {}", checkbox, name), style.fg(key_color)),
-        ]);
+        let line = Line::from(vec![Span::styled(format!("{} {}", checkbox, name), style.fg(key_color))]);
 
-        frame.render_widget(Paragraph::new(line), Rect {
-            x: inner.x,
-            y: inner.y + i as u16,
-            width: inner.width,
-            height: 1,
-        });
+        frame.render_widget(
+            Paragraph::new(line),
+            Rect { x: inner.x, y: inner.y + i as u16, width: inner.width, height: 1 },
+        );
     }
 }
 
-
 /// Draw the preview panel with ASCII art
-fn draw_preview_panel(
-    frame: &mut Frame,
-    app: &App,
-    area: Rect,
-    _border_color: Color,
-    _title_color: Color,
-) {
+fn draw_preview_panel(frame: &mut Frame, app: &App, area: Rect, _border_color: Color, _title_color: Color) {
     // Disclaimer at the top of the preview panel
     let disclaimer = "~ Rough preview only - actual output will differ ~";
-    let disclaimer_area = Rect {
-        x: area.x,
-        y: area.y,
-        width: area.width,
-        height: 1,
-    };
+    let disclaimer_area = Rect { x: area.x, y: area.y, width: area.width, height: 1 };
     frame.render_widget(
-        Paragraph::new(disclaimer)
-            .style(Style::default().fg(Color::DarkGray))
-            .alignment(HorizontalAlignment::Center),
+        Paragraph::new(disclaimer).style(Style::default().fg(Color::DarkGray)).alignment(HorizontalAlignment::Center),
         disclaimer_area,
     );
 
-    let inner = Rect {
-        x: area.x,
-        y: area.y + 1,
-        width: area.width,
-        height: area.height.saturating_sub(1),
-    };
+    let inner = Rect { x: area.x, y: area.y + 1, width: area.width, height: area.height.saturating_sub(1) };
 
     // Text preview (ASCII art + sections)
     let content_height = app.preview_lines.len().min(inner.height as usize);
-    let content_width = app.preview_lines
-        .iter()
-        .map(|line| strip_ansi_width(line))
-        .max()
-        .unwrap_or(0);
+    let content_width = app.preview_lines.iter().map(|line| strip_ansi_width(line)).max().unwrap_or(0);
 
     let vertical_offset = (inner.height as usize).saturating_sub(content_height) / 2;
     let horizontal_offset = (inner.width as usize).saturating_sub(content_width) / 2;
 
-    let preview_text: Vec<Line> = app.preview_lines
-        .iter()
-        .take(inner.height as usize)
-        .map(|line| parse_ansi_to_line(line))
-        .collect();
+    let preview_text: Vec<Line> =
+        app.preview_lines.iter().take(inner.height as usize).map(|line| parse_ansi_to_line(line)).collect();
 
     let centered_area = Rect {
         x: inner.x + horizontal_offset as u16,
@@ -483,11 +456,7 @@ fn draw_preview_panel(
 /// Draw the help bar at the bottom with clickable Save/Quit buttons
 fn draw_help_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     // Split into left (help text) and right (buttons)
-    let cols = Layout::horizontal([
-        Constraint::Min(1),
-        Constraint::Length(20),
-    ])
-    .split(area);
+    let cols = Layout::horizontal([Constraint::Min(1), Constraint::Length(20)]).split(area);
 
     let help_text = if app.editing {
         "Enter: Confirm | Esc: Cancel | Type to edit"
@@ -496,35 +465,25 @@ fn draw_help_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     };
 
     frame.render_widget(
-        Paragraph::new(help_text)
-            .style(Style::default().fg(Color::DarkGray))
-            .alignment(HorizontalAlignment::Center),
+        Paragraph::new(help_text).style(Style::default().fg(Color::DarkGray)).alignment(HorizontalAlignment::Center),
         cols[0],
     );
 
     // Button area on the right
-    let button_cols = Layout::horizontal([
-        Constraint::Length(8),
-        Constraint::Length(2),
-        Constraint::Length(8),
-    ])
-    .split(cols[1]);
+    let button_cols =
+        Layout::horizontal([Constraint::Length(8), Constraint::Length(2), Constraint::Length(8)]).split(cols[1]);
 
     // Store regions for mouse hit-testing
     app.layout.save_button = button_cols[0];
     app.layout.cancel_button = button_cols[2];
 
     frame.render_widget(
-        Paragraph::new("[Save]")
-            .style(Style::default().fg(Color::Green))
-            .alignment(HorizontalAlignment::Center),
+        Paragraph::new("[Save]").style(Style::default().fg(Color::Green)).alignment(HorizontalAlignment::Center),
         button_cols[0],
     );
 
     frame.render_widget(
-        Paragraph::new("[Quit]")
-            .style(Style::default().fg(Color::Red))
-            .alignment(HorizontalAlignment::Center),
+        Paragraph::new("[Quit]").style(Style::default().fg(Color::Red)).alignment(HorizontalAlignment::Center),
         button_cols[2],
     );
 }
@@ -644,11 +603,9 @@ fn parse_sgr_sequence(sequence: &str, mut style: Style) -> Style {
                             i += 2;
                         }
                         "2" if i + 4 < codes.len() => {
-                            if let (Ok(r), Ok(g), Ok(b)) = (
-                                codes[i + 2].parse::<u8>(),
-                                codes[i + 3].parse::<u8>(),
-                                codes[i + 4].parse::<u8>(),
-                            ) {
+                            if let (Ok(r), Ok(g), Ok(b)) =
+                                (codes[i + 2].parse::<u8>(), codes[i + 3].parse::<u8>(), codes[i + 4].parse::<u8>())
+                            {
                                 style = style.fg(Color::Rgb(r, g, b));
                             }
                             i += 4;
@@ -667,11 +624,9 @@ fn parse_sgr_sequence(sequence: &str, mut style: Style) -> Style {
                             i += 2;
                         }
                         "2" if i + 4 < codes.len() => {
-                            if let (Ok(r), Ok(g), Ok(b)) = (
-                                codes[i + 2].parse::<u8>(),
-                                codes[i + 3].parse::<u8>(),
-                                codes[i + 4].parse::<u8>(),
-                            ) {
+                            if let (Ok(r), Ok(g), Ok(b)) =
+                                (codes[i + 2].parse::<u8>(), codes[i + 3].parse::<u8>(), codes[i + 4].parse::<u8>())
+                            {
                                 style = style.bg(Color::Rgb(r, g, b));
                             }
                             i += 4;

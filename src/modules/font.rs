@@ -122,7 +122,8 @@ fn from_ghostty(cfg: &Path) -> Option<String> {
         l.split_once('=').map(|(k, v)| (k.trim(), v))
     }
     // config-file = path (a leading '?' marks it optional)
-    let include = |k: &str, v: &str| (k == "config-file").then(|| v.trim_matches('"').trim_start_matches('?').to_string());
+    let include =
+        |k: &str, v: &str| (k == "config-file").then(|| v.trim_matches('"').trim_start_matches('?').to_string());
     let dir = cfg.join("ghostty");
     ["config", "config.ghostty"]
         .iter()
@@ -294,7 +295,8 @@ pub fn is_nerd_font(font: &str) -> bool {
 
 // Shorten a font family for display: drop style suffixes, "Nerd Font" -> "NF"
 pub fn clean_font_name(font: &str) -> String {
-    const STYLES: &[&str] = &[" regular", " medium", " bold", " italic", " light", " thin", " semibold", " extrabold", " black"];
+    const STYLES: &[&str] =
+        &[" regular", " medium", " bold", " italic", " light", " thin", " semibold", " extrabold", " black"];
     let mut name = font.trim().to_string();
     let lower = name.to_ascii_lowercase();
     if let Some(s) = STYLES.iter().find(|s| lower.ends_with(**s)) {

@@ -12,12 +12,7 @@ pub fn memory() -> Option<String> {
     let available = meminfo_kib(&content, "MemAvailable").unwrap_or(0).min(total);
     let used = total - available;
     let gib = |kib: u64| kib as f64 / 1_048_576.0;
-    Some(format!(
-        "{} {:.1}GiB/{:.1}GiB",
-        create_bar(used as f64 * 100.0 / total as f64),
-        gib(used),
-        gib(total)
-    ))
+    Some(format!("{} {:.1}GiB/{:.1}GiB", create_bar(used as f64 * 100.0 / total as f64), gib(used), gib(total)))
 }
 
 #[cfg(test)]

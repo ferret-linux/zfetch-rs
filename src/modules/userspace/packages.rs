@@ -62,13 +62,7 @@ fn count_dirs(path: impl AsRef<Path>) -> Option<usize> {
 }
 
 fn count_files_with_suffix(path: impl AsRef<Path>, suffix: &[u8]) -> Option<usize> {
-    Some(
-        fs::read_dir(path)
-            .ok()?
-            .flatten()
-            .filter(|e| e.file_name().as_encoded_bytes().ends_with(suffix))
-            .count(),
-    )
+    Some(fs::read_dir(path).ok()?.flatten().filter(|e| e.file_name().as_encoded_bytes().ends_with(suffix)).count())
 }
 
 // ---- system package managers ----
@@ -119,7 +113,8 @@ fn count_rpm_sqlite(db_path: &Path) -> Option<usize> {
     const SQLITE_OPEN_READONLY: c_int = 0x1;
 
     type OpenV2 = unsafe extern "C" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
-    type PrepareV2 = unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut *mut c_void, *mut *const c_char) -> c_int;
+    type PrepareV2 =
+        unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut *mut c_void, *mut *const c_char) -> c_int;
     type Step = unsafe extern "C" fn(*mut c_void) -> c_int;
     type ColumnInt64 = unsafe extern "C" fn(*mut c_void, c_int) -> i64;
     type Finalize = unsafe extern "C" fn(*mut c_void) -> c_int;
@@ -192,10 +187,9 @@ fn rpm_legacy_path() -> Option<usize> {
 }
 
 fn xbps() -> Option<usize> {
-    let pkgdb = fs::read_dir("/var/db/xbps")
-        .ok()?
-        .flatten()
-        .find(|e| e.file_name().to_string_lossy().starts_with("pkgdb-") && e.file_name().to_string_lossy().ends_with(".plist"))?;
+    let pkgdb = fs::read_dir("/var/db/xbps").ok()?.flatten().find(|e| {
+        e.file_name().to_string_lossy().starts_with("pkgdb-") && e.file_name().to_string_lossy().ends_with(".plist")
+    })?;
     let content = fs::read(pkgdb.path()).ok()?;
     Some(memmem::find_iter(&content, b"<string>installed</string>").count())
 }

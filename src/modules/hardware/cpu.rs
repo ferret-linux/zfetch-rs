@@ -40,7 +40,9 @@ pub fn clean_cpu_name(raw: &str) -> String {
 
 fn model_name() -> Option<String> {
     let info = cpuinfo_head()?;
-    if let Some(name) = field(&info, "model name").or_else(|| field(&info, "Model Name")).or_else(|| field(&info, "cpu model")) {
+    if let Some(name) =
+        field(&info, "model name").or_else(|| field(&info, "Model Name")).or_else(|| field(&info, "cpu model"))
+    {
         return Some(clean_cpu_name(name));
     }
     // ARM boards often only expose the SoC/board name
@@ -59,7 +61,8 @@ pub fn cpu() -> Option<String> {
     if threads > 0 {
         out.push_str(&format!(" ({threads})"));
     }
-    let max_khz = read_first_line("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq").and_then(|s| s.trim().parse::<u64>().ok());
+    let max_khz = read_first_line("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+        .and_then(|s| s.trim().parse::<u64>().ok());
     if let Some(khz) = max_khz.filter(|&k| k > 0) {
         out.push_str(&format!(" @ {:.2}GHz", khz as f64 / 1e6));
     }

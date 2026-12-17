@@ -15,9 +15,7 @@ pub fn screen() -> Vec<(String, String)> {
     }
 
     // Wayland fallbacks based on compositor/DE
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
-        .unwrap_or_default()
-        .to_lowercase();
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
 
     // Niri compositor
     if desktop == "niri" || std::env::var("NIRI_SOCKET").is_ok() {

@@ -33,7 +33,8 @@ pub fn load_sections(config: &Config) -> (Section, Section, Section) {
         let gpu = h.gpu.then(|| s.spawn(hardware::gpu));
         let screen = h.screen.then(|| s.spawn(hardware::screen));
 
-        let join = |handle: Option<thread::ScopedJoinHandle<'_, Option<String>>>| handle.and_then(|t| t.join().ok().flatten());
+        let join =
+            |handle: Option<thread::ScopedJoinHandle<'_, Option<String>>>| handle.and_then(|t| t.join().ok().flatten());
         let inline = |on: bool, f: fn() -> Option<String>| if on { f() } else { None };
 
         let mut core_rows = Rows::new();
@@ -67,10 +68,6 @@ pub fn load_sections(config: &Config) -> (Section, Section, Section) {
         row(&mut us_rows, "Terminal Font", join(font));
         row(&mut us_rows, "Colors", u.colors.then(|| userspace::colors(u.colors_style)));
 
-        (
-            Section::new("Core", core_rows),
-            Section::new("Hardware", hw_rows),
-            Section::new("Userspace", us_rows),
-        )
+        (Section::new("Core", core_rows), Section::new("Hardware", hw_rows), Section::new("Userspace", us_rows))
     })
 }

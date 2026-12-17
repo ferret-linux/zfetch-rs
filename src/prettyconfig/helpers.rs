@@ -44,13 +44,14 @@ pub fn theme_name(preset: ThemePreset) -> &'static str {
 
 // Get next theme in cycle
 pub fn next_theme(current: ThemePreset) -> ThemePreset {
-    let idx = THEME_PRESETS.iter().position(|&t| std::mem::discriminant(&t) == std::mem::discriminant(&current)).unwrap_or(0);
+    let idx =
+        THEME_PRESETS.iter().position(|&t| std::mem::discriminant(&t) == std::mem::discriminant(&current)).unwrap_or(0);
     THEME_PRESETS[(idx + 1) % THEME_PRESETS.len()]
 }
 
 // Get previous theme in cycle
 pub fn prev_theme(current: ThemePreset) -> ThemePreset {
-    let idx = THEME_PRESETS.iter().position(|&t| std::mem::discriminant(&t) == std::mem::discriminant(&current)).unwrap_or(0);
+    let idx =
+        THEME_PRESETS.iter().position(|&t| std::mem::discriminant(&t) == std::mem::discriminant(&current)).unwrap_or(0);
     THEME_PRESETS[(idx + THEME_PRESETS.len() - 1) % THEME_PRESETS.len()]
 }
-

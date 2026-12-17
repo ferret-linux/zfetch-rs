@@ -1,4 +1,4 @@
-use crate::helpers::{command_output, COMMAND_TIMEOUT};
+use crate::helpers::{COMMAND_TIMEOUT, command_output};
 
 use memchr::memchr_iter;
 use memchr::memmem;
@@ -27,8 +27,7 @@ pub fn screen_from_niri() -> Option<Vec<(String, String)>> {
         // Transform line: "  Transform: 90° counter-clockwise" or "  Transform: normal"
         else if memmem::find(line, b"Transform:").is_some() {
             // Portrait if rotated 90° or 270°
-            current_is_portrait = memmem::find(line, b"90").is_some()
-                || memmem::find(line, b"270").is_some();
+            current_is_portrait = memmem::find(line, b"90").is_some() || memmem::find(line, b"270").is_some();
         }
         // Current mode line: "  Current mode: 2560x1440 @ 74.968 Hz"
         else if memmem::find(line, b"Current mode:").is_some() {

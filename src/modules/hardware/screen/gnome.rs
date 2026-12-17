@@ -1,4 +1,4 @@
-use crate::helpers::{command_output, COMMAND_TIMEOUT};
+use crate::helpers::{COMMAND_TIMEOUT, command_output};
 
 use super::{format_display_str, format_screens};
 
@@ -49,8 +49,7 @@ pub fn screen_from_gnome_dbus() -> Option<Vec<(String, String)>> {
                     let before_region = &stdout[region_start..abs_pos];
 
                     // For primary: look for ", true, [(" pattern which indicates primary=true before monitors list
-                    let is_primary =
-                        before_region.contains(", true, [('") || after_region.contains(", true, [('");
+                    let is_primary = before_region.contains(", true, [('") || after_region.contains(", true, [('");
 
                     // Transform values: 0=normal, 1=90°, 2=180°, 3=270°
                     // Portrait if transform is 1 or 3

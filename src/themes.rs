@@ -1,7 +1,7 @@
 // Theme presets for zfetch
 // Provides color schemes for UI elements and ASCII art
 
-use crate::configloader::{enum_from_str, InvalidValue, ThemeColor};
+use crate::configloader::{InvalidValue, ThemeColor, enum_from_str};
 use std::str::FromStr;
 
 // Theme presets for theme colors (border, title, key, value)

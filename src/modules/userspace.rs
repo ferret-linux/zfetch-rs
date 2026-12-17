@@ -6,7 +6,7 @@ mod shell;
 pub mod terminal;
 mod user;
 
-pub use colors::{colors, ColorSwatchStyle};
+pub use colors::{ColorSwatchStyle, colors};
 pub use desktop::{ui, wm};
 pub use editor::editor;
 pub use packages::packages;

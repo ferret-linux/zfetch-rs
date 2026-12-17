@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::cache;
-use crate::helpers::{capitalize, command_output, COMMAND_TIMEOUT};
+use crate::helpers::{COMMAND_TIMEOUT, capitalize, command_output};
 
 use super::terminal::process_info;
 
@@ -70,11 +70,17 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(parse_version(b"GNU bash, version 5.2.26(1)-release (x86_64-pc-linux-gnu)\n").as_deref(), Some("5.2.26"));
+        assert_eq!(
+            parse_version(b"GNU bash, version 5.2.26(1)-release (x86_64-pc-linux-gnu)\n").as_deref(),
+            Some("5.2.26")
+        );
         assert_eq!(parse_version(b"zsh 5.9 (x86_64-pc-linux-gnu)\n").as_deref(), Some("5.9"));
         assert_eq!(parse_version(b"fish, version 4.0.2\n").as_deref(), Some("4.0.2"));
         assert_eq!(parse_version(b"0.101.0\n").as_deref(), Some("0.101.0"));
-        assert_eq!(parse_version(b"tcsh 6.24.13 (Astron) 2024-06-12 (x86_64-unknown-linux)\n").as_deref(), Some("6.24.13"));
+        assert_eq!(
+            parse_version(b"tcsh 6.24.13 (Astron) 2024-06-12 (x86_64-unknown-linux)\n").as_deref(),
+            Some("6.24.13")
+        );
         assert_eq!(parse_version(b"PowerShell 7.4.6\n").as_deref(), Some("7.4.6"));
         assert_eq!(parse_version(b"no version here\n"), None);
     }

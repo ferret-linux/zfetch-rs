@@ -23,7 +23,9 @@ pub fn user() -> Option<String> {
     }
 
     // SAFETY: getpwuid_r succeeded, so the string pointers are valid NUL-terminated strings in buf
-    let cstr = |p: *const libc::c_char| (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
-    let full_name = cstr(pwd.pw_gecos).and_then(|g| g.split(',').next().map(|s| s.trim().to_string())).filter(|n| !n.is_empty());
+    let cstr =
+        |p: *const libc::c_char| (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
+    let full_name =
+        cstr(pwd.pw_gecos).and_then(|g| g.split(',').next().map(|s| s.trim().to_string())).filter(|n| !n.is_empty());
     full_name.or_else(|| cstr(pwd.pw_name))
 }

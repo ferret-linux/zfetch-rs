@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{mpsc, OnceLock};
+use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
 use crate::configloader::NerdFontSetting;
@@ -157,8 +157,14 @@ mod tests {
     #[test]
     fn bars() {
         assert_eq!(create_bar_pretty(0.0).chars().count(), 10);
-        assert_eq!(create_bar_pretty(100.0), "\u{ee03}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee05}");
-        assert_eq!(create_bar_pretty(0.0), "\u{ee00}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee02}");
+        assert_eq!(
+            create_bar_pretty(100.0),
+            "\u{ee03}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee05}"
+        );
+        assert_eq!(
+            create_bar_pretty(0.0),
+            "\u{ee00}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee02}"
+        );
         assert_eq!(create_bar_ascii(50.0), "🬋🬋🬋🬋🬋═════");
         assert_eq!(create_bar_ascii(250.0).chars().count(), 10);
         assert_eq!(create_bar_ascii(-5.0), "══════════");

@@ -93,10 +93,40 @@ pub fn product_name(device: &str) -> String {
 // ---- classification ----
 
 const AMD_APU_MARKERS: &[&str] = &[
-    "Strix", "Krackan", "Phoenix", "Hawk Point", "Rembrandt", "Barcelo", "Cezanne", "Lucienne", "Renoir", "Picasso",
-    "Raven", "Dali", "Pollock", "Mendocino", "Van Gogh", "Granite Ridge", "Raphael", "Stoney", "Carrizo", "Kaveri",
-    "Kabini", "Mullins", "Radeon Graphics", "Radeon Vega Mobile", "Radeon 610M", "Radeon 660M", "Radeon 680M",
-    "Radeon 740M", "Radeon 760M", "Radeon 780M", "Radeon 880M", "Radeon 890M", "Radeon 8060S", "Radeon 8050S",
+    "Strix",
+    "Krackan",
+    "Phoenix",
+    "Hawk Point",
+    "Rembrandt",
+    "Barcelo",
+    "Cezanne",
+    "Lucienne",
+    "Renoir",
+    "Picasso",
+    "Raven",
+    "Dali",
+    "Pollock",
+    "Mendocino",
+    "Van Gogh",
+    "Granite Ridge",
+    "Raphael",
+    "Stoney",
+    "Carrizo",
+    "Kaveri",
+    "Kabini",
+    "Mullins",
+    "Radeon Graphics",
+    "Radeon Vega Mobile",
+    "Radeon 610M",
+    "Radeon 660M",
+    "Radeon 680M",
+    "Radeon 740M",
+    "Radeon 760M",
+    "Radeon 780M",
+    "Radeon 880M",
+    "Radeon 890M",
+    "Radeon 8060S",
+    "Radeon 8050S",
 ];
 
 struct Card {
@@ -169,21 +199,27 @@ fn detect() -> GpuInfo {
 
         let Some(pci_id) = field("PCI_ID=") else {
             // Non-PCI GPU; skip framebuffer-only devices like simpledrm/efifb
-            if let Some(n) = platform_gpu_name(&device).filter(|n| !matches!(n.as_str(), "simple-framebuffer" | "simpledrm" | "efi-framebuffer")) {
+            if let Some(n) = platform_gpu_name(&device)
+                .filter(|n| !matches!(n.as_str(), "simple-framebuffer" | "simpledrm" | "efi-framebuffer"))
+            {
                 info.integrated.push(n);
             }
             continue;
         };
-        let Some((vendor_id, device_id)) = pci_id.to_ascii_lowercase().split_once(':').map(|(v, d)| (v.to_string(), d.to_string())) else {
+        let Some((vendor_id, device_id)) =
+            pci_id.to_ascii_lowercase().split_once(':').map(|(v, d)| (v.to_string(), d.to_string()))
+        else {
             continue;
         };
         let slot = field("PCI_SLOT_NAME=").unwrap_or_default();
 
-        let (vendor_name, device_name) = db.as_deref().map(|db| pci_lookup(db, &vendor_id, &device_id)).unwrap_or((None, None));
+        let (vendor_name, device_name) =
+            db.as_deref().map(|db| pci_lookup(db, &vendor_id, &device_id)).unwrap_or((None, None));
         let device_name = device_name.unwrap_or_else(|| format!("Device {device_id}"));
         let vendor = vendor_short(&vendor_id, vendor_name.as_deref());
         let product = product_name(&device_name);
-        let full = if vendor.is_empty() || product.starts_with(&vendor) { product } else { format!("{vendor} {product}") };
+        let full =
+            if vendor.is_empty() || product.starts_with(&vendor) { product } else { format!("{vendor} {product}") };
 
         let card = Card { vendor_id, slot, name: full };
         if is_integrated(&card, &device_name, amd_apu) {
@@ -258,7 +294,9 @@ pub fn format_gpu_display(info: &GpuInfo, mode: GpuDisplayMode) -> Vec<(String, 
         1 => vec![("GPU".into(), list.into_iter().next().unwrap_or_default())],
         n => {
             let mut rows = vec![("GPUs".to_string(), String::new())];
-            rows.extend(list.into_iter().enumerate().map(|(i, g)| ((if i + 1 == n { "╰─" } else { "├─" }).to_string(), g)));
+            rows.extend(
+                list.into_iter().enumerate().map(|(i, g)| ((if i + 1 == n { "╰─" } else { "├─" }).to_string(), g)),
+            );
             rows
         }
     }
@@ -285,7 +323,10 @@ mod tests {
         assert_eq!(product_name("AD106M [GeForce RTX 4070 Max-Q / Mobile]"), "GeForce RTX 4070 Mobile");
         assert_eq!(product_name("Navi 31 [Radeon RX 7900 XT/7900 XTX/7900 GRE/7900M]"), "Radeon RX 7900 XT");
         assert_eq!(product_name("Meteor Lake-P [Intel Arc Graphics]"), "Intel Arc Graphics");
-        assert_eq!(product_name("Core Ultra 200V Series Processors Arc Graphics 130V/140V GPU"), "Core Ultra 200V Series Processors Arc Graphics 130V");
+        assert_eq!(
+            product_name("Core Ultra 200V Series Processors Arc Graphics 130V/140V GPU"),
+            "Core Ultra 200V Series Processors Arc Graphics 130V"
+        );
     }
 
     #[test]
@@ -300,7 +341,8 @@ mod tests {
 
     #[test]
     fn display_modes() {
-        let info = GpuInfo { integrated: vec!["Intel UHD".into()], discrete: vec!["NVIDIA A".into(), "NVIDIA A".into()] };
+        let info =
+            GpuInfo { integrated: vec!["Intel UHD".into()], discrete: vec!["NVIDIA A".into(), "NVIDIA A".into()] };
         assert_eq!(format_gpu_display(&info, GpuDisplayMode::Auto), vec![("GPU".into(), "2x NVIDIA A".into())]);
         assert_eq!(format_gpu_display(&info, GpuDisplayMode::Both).len(), 3);
         assert!(format_gpu_display(&GpuInfo::default(), GpuDisplayMode::Discrete).is_empty());

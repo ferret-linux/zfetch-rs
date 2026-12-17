@@ -70,10 +70,7 @@ fn main() {
     let (core, hardware, userspace) = dostuff::load_sections(&config);
     cache::flush();
 
-    let sections: Vec<_> = [core, hardware, userspace]
-        .into_iter()
-        .filter(|s| !s.lines.is_empty())
-        .collect();
+    let sections: Vec<_> = [core, hardware, userspace].into_iter().filter(|s| !s.lines.is_empty()).collect();
 
     let art_right = config.art_position == ArtPosition::Right;
 

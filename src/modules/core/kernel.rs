@@ -21,8 +21,19 @@ fn uname() -> &'static (String, String) {
 // while keeping named flavours ("-cachyos", "-arch1-1").
 pub fn tidy_release(release: &str) -> &str {
     const ARCHES: &[&str] = &[
-        "x86_64", "i686", "i386", "aarch64", "armv7l", "armv7hl", "armv6l", "ppc64le", "ppc64", "s390x", "riscv64",
-        "loongarch64", "noarch",
+        "x86_64",
+        "i686",
+        "i386",
+        "aarch64",
+        "armv7l",
+        "armv7hl",
+        "armv6l",
+        "ppc64le",
+        "ppc64",
+        "s390x",
+        "riscv64",
+        "loongarch64",
+        "noarch",
     ];
     let mut s = release;
     if let Some((rest, arch)) = s.rsplit_once('.') {

@@ -106,7 +106,10 @@ impl App {
                 match self.index {
                     0 => self.cycle_art_mode_prev(),
                     1 if builtin => self.cycle_os_art_prev(),
-                    2 => { self.cycle_art_position(); self.update_preview(); }
+                    2 => {
+                        self.cycle_art_position();
+                        self.update_preview();
+                    }
                     _ => {}
                 }
             }
@@ -148,7 +151,10 @@ impl App {
                 match self.index {
                     0 => self.cycle_art_mode_next(),
                     1 if builtin => self.cycle_os_art_next(),
-                    2 => { self.cycle_art_position(); self.update_preview(); }
+                    2 => {
+                        self.cycle_art_position();
+                        self.update_preview();
+                    }
                     _ => {}
                 }
             }
@@ -199,7 +205,10 @@ impl App {
                         };
                         self.start_editing(initial);
                     }
-                    2 => { self.cycle_art_position(); self.update_preview(); }
+                    2 => {
+                        self.cycle_art_position();
+                        self.update_preview();
+                    }
                     _ => {}
                 }
             }
