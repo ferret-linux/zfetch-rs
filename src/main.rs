@@ -2,6 +2,7 @@
 
 mod cache;
 mod configloader;
+mod dbus;
 mod dostuff;
 mod helpers;
 mod modules;
