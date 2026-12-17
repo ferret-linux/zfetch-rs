@@ -1,183 +1,182 @@
-// Helper functions
+// Shared helpers: subprocesses with timeouts, small file reads, bars, nerd-font state.
 
-use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
-use std::sync::OnceLock;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{mpsc, OnceLock};
+use std::time::Duration;
 
-use memchr::memchr_iter;
+use crate::configloader::NerdFontSetting;
 
-use crate::modules::font::{find_font, is_nerd_font};
-use crate::modules::userspace::terminal;
+// Default timeout for helper subprocesses: a fetch tool must never hang.
+pub const COMMAND_TIMEOUT: Duration = Duration::from_millis(1500);
 
-// Cache for font detection - only computed once
-static CACHED_FONT: OnceLock<String> = OnceLock::new();
-static CACHED_IS_NERD: OnceLock<bool> = OnceLock::new();
-static CACHED_TERMINAL: OnceLock<String> = OnceLock::new();
+// Run a command with stdin closed, stderr discarded and a timeout; return its stdout.
+// Exit status is ignored (several tools exit non-zero with valid output); callers that care
+// can check the output itself. Returns None if the program is missing or timed out.
+pub fn command_output(program: &str, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
 
-// Global nerd font override: 0 = auto, 1 = force on, 2 = force off
-static NERD_FONT_OVERRIDE: AtomicU8 = AtomicU8::new(0);
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
 
-/// Set the nerd font override from config
-/// 0 = auto (detect from font), 1 = force on, 2 = force off
-pub fn set_nerd_font_override(mode: u8) {
-    NERD_FONT_OVERRIDE.store(mode, Ordering::Relaxed);
+    match rx.recv_timeout(timeout) {
+        Ok(buf) => {
+            let _ = child.wait();
+            Some(buf)
+        }
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+    }
 }
 
-pub fn get_cached_is_nerd_font() -> bool {
-    match NERD_FONT_OVERRIDE.load(Ordering::Relaxed) {
-        1 => true,  // Force on
-        2 => false, // Force off
-        _ => {
-            // Check if terminal is Ghostty or WezTerm (they support nerd fonts natively)
-            let term = CACHED_TERMINAL.get_or_init(terminal);
-            if term.contains("Ghostty") || term.contains("WezTerm") {
-                return true;
-            }
+// Like `command_output`, but as trimmed UTF-8 text; None when empty.
+pub fn command_text(program: &str, args: &[&str]) -> Option<String> {
+    let out = command_output(program, args, COMMAND_TIMEOUT)?;
+    let s = String::from_utf8_lossy(&out).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
 
-            // For other terminals, detect from font
-            *CACHED_IS_NERD.get_or_init(|| {
-                let font = CACHED_FONT.get_or_init(find_font);
-                is_nerd_font(font)
+// Read the first line of a file (without the line ending)
+pub fn read_first_line(path: impl AsRef<std::path::Path>) -> Option<String> {
+    let mut line = String::new();
+    BufReader::new(File::open(path).ok()?).read_line(&mut line).ok()?;
+    let trimmed_len = line.trim_end_matches(['\n', '\r']).len();
+    line.truncate(trimmed_len);
+    Some(line)
+}
+
+// Read a small sysfs/procfs value, trimmed
+pub fn read_trimmed(path: impl AsRef<std::path::Path>) -> Option<String> {
+    let s = std::fs::read_to_string(path).ok()?;
+    let t = s.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+// Capitalize the first letter of a string
+pub fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        None => String::new(),
+        Some(f) => f.to_uppercase().chain(c).collect(),
+    }
+}
+
+// ---- Nerd font icons ----
+
+// 0 = auto, 1 = force on, 2 = force off
+static NERD_FONT_OVERRIDE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_nerd_font_override(setting: NerdFontSetting) {
+    let v = match setting {
+        NerdFontSetting::Auto => 0,
+        NerdFontSetting::ForceOn => 1,
+        NerdFontSetting::ForceOff => 2,
+    };
+    NERD_FONT_OVERRIDE.store(v, Ordering::Relaxed);
+}
+
+// Whether to use nerd font glyphs
+pub fn nerd_fonts() -> bool {
+    match NERD_FONT_OVERRIDE.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            static AUTO: OnceLock<bool> = OnceLock::new();
+            *AUTO.get_or_init(|| {
+                // These terminals bundle the nerd font symbols, whatever the configured font
+                let term = crate::modules::userspace::terminal();
+                matches!(term, "Ghostty" | "WezTerm" | "Kitty")
+                    || crate::modules::font::is_nerd_font(crate::modules::font::terminal_font())
             })
         }
     }
 }
 
-// Parsed PCI database: vendor_id -> (vendor_name, device_id -> device_name)
-pub type PciDatabase = HashMap<String, (String, HashMap<String, String>)>;
-static PCI_DB: OnceLock<Option<PciDatabase>> = OnceLock::new();
-
-pub fn get_pci_database() -> &'static Option<PciDatabase> {
-    PCI_DB.get_or_init(|| {
-        let content = fs::read("/usr/share/hwdata/pci.ids")
-            .or_else(|_| fs::read("/usr/share/misc/pci.ids"))
-            .ok()?;
-
-        let mut db: PciDatabase = HashMap::new();
-        let mut current_vendor_id: Option<String> = None;
-
-        // Use memchr for SIMD-accelerated newline finding
-        let mut start = 0;
-        for end in memchr_iter(b'\n', &content) {
-            let line = &content[start..end];
-            start = end + 1;
-
-            // Skip empty lines and comments
-            if line.is_empty() || line[0] == b'#' {
-                continue;
-            }
-
-            // Vendor line: starts with hex digit, no leading tab
-            if line[0] != b'\t' && line.len() >= 4 {
-                if line[..4].iter().all(|b| b.is_ascii_hexdigit()) {
-                    let vendor_id = std::str::from_utf8(&line[..4])
-                        .ok()?
-                        .to_ascii_lowercase();
-                    let vendor_name = std::str::from_utf8(&line[4..])
-                        .ok()
-                        .map(|s| s.trim().to_string())
-                        .unwrap_or_default();
-                    db.insert(vendor_id.clone(), (vendor_name, HashMap::new()));
-                    current_vendor_id = Some(vendor_id);
-                }
-            }
-            // Device line: starts with single tab (not double tab for subsystem)
-            else if line[0] == b'\t' && line.get(1) != Some(&b'\t') && line.len() >= 5 {
-                if let Some(ref vendor_id) = current_vendor_id {
-                    let trimmed = &line[1..]; // Skip the tab
-                    if trimmed[..4].iter().all(|b| b.is_ascii_hexdigit()) {
-                        let device_id = std::str::from_utf8(&trimmed[..4])
-                            .ok()?
-                            .to_ascii_lowercase();
-                        let device_name = std::str::from_utf8(&trimmed[4..])
-                            .ok()
-                            .map(|s| s.trim().to_string())
-                            .unwrap_or_default();
-                        if let Some((_, devices)) = db.get_mut(vendor_id) {
-                            devices.insert(device_id, device_name);
-                        }
-                    }
-                }
-            }
-        }
-
-        Some(db)
-    })
+// Pick the nerd glyph or the plain fallback
+pub fn icon(nerd: &'static str, plain: &'static str) -> &'static str {
+    if nerd_fonts() { nerd } else { plain }
 }
 
-// Helper to read the first line of a file using buffered I/O
-// Only reads until first newline instead of entire file
-pub fn read_first_line(path: impl AsRef<std::path::Path>) -> Option<String> {
-    let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    // Trim trailing newline
-    if line.ends_with('\n') {
-        line.pop();
-        if line.ends_with('\r') {
-            line.pop();
-        }
-    }
-    Some(line)
+// ---- Usage bars ----
+
+fn filled_blocks(usage_percent: f64) -> usize {
+    ((usage_percent / 10.0).round().max(0.0) as usize).min(10)
 }
 
-// Check if the device is a laptop based on chassis type
-// 8: Portable, 9: Laptop, 10: Notebook, 11: Hand Held, 12: Docking Station,
-// 14: Sub Notebook, 30: Tablet, 31: Convertible, 32: Detachable
-pub fn is_laptop() -> bool {
-    read_first_line("/sys/class/dmi/id/chassis_type")
-        .and_then(|t| t.trim().parse::<u32>().ok())
-        .map(|t| matches!(t, 8 | 9 | 10 | 11 | 12 | 14 | 30 | 31 | 32))
-        .unwrap_or(false)
-}
-
-// Helper to capitalize the first letter of a string.
-// No im not importing a crate for this.
-pub fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        None => String::new(),
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-    }
-}
-
-// Draw the bar with nerd font icons
+// 10-segment bar drawn with nerd font progress glyphs
 pub fn create_bar_pretty(usage_percent: f64) -> String {
-    // Calculate filled blocks, 10 blocks = 100%
-    let filled_blocks = ((usage_percent / 10.0).round() as usize).min(10);
-
-    if filled_blocks == 0 {
-        // Empty bar = Start empty + 9 empty middle + End
-        format!("{}", "".repeat(9))
-    } else {
-        // Filled/Semi-filled = Start filled + (N-1) filled middle + remaining empty + End
-        let filled_middle = filled_blocks - 1;
-        let empty_middle = 10 - filled_blocks;
-        format!(
-            "{}{}",
-            "".repeat(filled_middle),
-            "".repeat(empty_middle)
-        )
+    let filled = filled_blocks(usage_percent);
+    let mut bar = String::with_capacity(40);
+    for i in 0..10 {
+        let full = i < filled;
+        bar.push(match (i, full) {
+            (0, true) => '\u{ee03}',
+            (0, false) => '\u{ee00}',
+            (9, true) => '\u{ee05}',
+            (9, false) => '\u{ee02}',
+            (_, true) => '\u{ee04}',
+            (_, false) => '\u{ee01}',
+        });
     }
+    bar
 }
 
-// Draw the bar with regular characters
+// 10-segment bar drawn with plain Unicode
 pub fn create_bar_ascii(usage_percent: f64) -> String {
-    // Calculate filled blocks, 10 blocks = 100%
-    let filled_blocks = ((usage_percent / 10.0).round() as usize).min(10);
-    let empty_blocks = 10 - filled_blocks;
-
-    format!("{}{}", "🬋".repeat(filled_blocks), "═".repeat(empty_blocks))
+    let filled = filled_blocks(usage_percent);
+    let mut bar = "🬋".repeat(filled);
+    bar.push_str(&"═".repeat(10 - filled));
+    bar
 }
 
-// Draw the bar, auto-selecting style based on font (cached)
+// Usage bar in the style matching the font
 pub fn create_bar(usage_percent: f64) -> String {
-    if get_cached_is_nerd_font() {
-        create_bar_pretty(usage_percent)
-    } else {
-        create_bar_ascii(usage_percent)
+    if nerd_fonts() { create_bar_pretty(usage_percent) } else { create_bar_ascii(usage_percent) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bars() {
+        assert_eq!(create_bar_pretty(0.0).chars().count(), 10);
+        assert_eq!(create_bar_pretty(100.0), "\u{ee03}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee04}\u{ee05}");
+        assert_eq!(create_bar_pretty(0.0), "\u{ee00}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee01}\u{ee02}");
+        assert_eq!(create_bar_ascii(50.0), "🬋🬋🬋🬋🬋═════");
+        assert_eq!(create_bar_ascii(250.0).chars().count(), 10);
+        assert_eq!(create_bar_ascii(-5.0), "══════════");
+    }
+
+    #[test]
+    fn capitalize_works() {
+        assert_eq!(capitalize("zsh"), "Zsh");
+        assert_eq!(capitalize(""), "");
+        assert_eq!(capitalize("éa"), "Éa");
+    }
+
+    #[test]
+    fn command_timeout_and_missing() {
+        assert!(command_output("definitely-not-a-real-binary-zf", &[], COMMAND_TIMEOUT).is_none());
+        let t = std::time::Instant::now();
+        assert!(command_output("sleep", &["5"], Duration::from_millis(100)).is_none());
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert_eq!(command_output("echo", &["hi"], COMMAND_TIMEOUT).unwrap(), b"hi\n");
     }
 }
