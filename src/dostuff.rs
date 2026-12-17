@@ -1,6 +1,6 @@
 // Gathers all enabled modules into the three sections.
 //
-// Anything that may block (subprocesses on cache misses, /proc scans, statvfs on slow mounts,
+// Anything that may block (subprocesses on cache misses, /proc scans, statvfs on slow mounts, D-Bus,
 // DRM ioctls, package databases) runs on its own scoped thread; cheap modules (a syscall or a
 // tiny file) run inline while those threads work. Modules that detect nothing are hidden.
 
@@ -41,6 +41,7 @@ pub fn load_sections(config: &Config) -> (Section, Section, Section) {
         let packages = spawn(u.packages, "packages", userspace::packages);
         let shell = spawn(u.shell, "shell", || Some(userspace::shell()));
         let storage = spawn(h.storage, "storage", hardware::storage);
+        let battery = spawn(h.battery, "battery", hardware::battery);
         let wm = spawn(u.wm, "wm", userspace::wm);
         let ui = spawn(u.ui, "ui", userspace::ui);
         let gpu = h.gpu.then(|| s.spawn(|| timed("gpu", hardware::gpu)));
@@ -65,7 +66,7 @@ pub fn load_sections(config: &Config) -> (Section, Section, Section) {
         }
         row(&mut hw_rows, "Memory", inline(h.memory, "memory", hardware::memory));
         row(&mut hw_rows, "Storage", join(storage));
-        row(&mut hw_rows, "Battery", inline(h.battery, "battery", hardware::battery));
+        row(&mut hw_rows, "Battery", join(battery));
         if let Some(displays) = screen.and_then(|t| t.join().ok()) {
             hw_rows.extend(displays);
         }
