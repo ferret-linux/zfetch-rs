@@ -24,3 +24,14 @@ pub fn get_terminal_size() -> (usize, usize) {
             .unwrap_or_else(|| (env_size("COLUMNS").unwrap_or(80), env_size("LINES").unwrap_or(24)))
     })
 }
+
+// Size of one cell in pixels, when the terminal reports its pixel dimensions
+pub fn cell_pixel_size() -> Option<(u32, u32)> {
+    [libc::STDOUT_FILENO, libc::STDERR_FILENO, libc::STDIN_FILENO].into_iter().find_map(|fd| {
+        let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+        // SAFETY: ws is a valid winsize buffer
+        let ok = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) } == 0;
+        (ok && ws.ws_col > 0 && ws.ws_row > 0 && ws.ws_xpixel > 0 && ws.ws_ypixel > 0)
+            .then(|| ((ws.ws_xpixel / ws.ws_col) as u32, (ws.ws_ypixel / ws.ws_row) as u32))
+    })
+}

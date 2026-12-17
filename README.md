@@ -15,7 +15,7 @@ Why use zfetch ?
 | Argument | Description |
 |----------|-------------|
 | `-o, --os [DISTRO]` | Show distro art: auto-detected, or a specific one (e.g. `--os arch`) |
-| `-i, --image [PATH]` | Show an image instead of ASCII art (Kitty graphics protocol: kitty, ghostty, wezterm, konsole). Optional path |
+| `-i, --image [PATH]` | Show an image instead of ASCII art (Kitty graphics protocol: kitty, ghostty, wezterm, konsole). Optional path. Animated GIFs keep playing in kitty and ghostty after zfetch exits |
 | `-c, --config` | Open the interactive config editor |
 | `-r, --refresh` | Re-detect cached values (GPU, shell version, WM/desktop shell, font, package counts) |
 | `--print-config` | Print the default, fully commented config file |

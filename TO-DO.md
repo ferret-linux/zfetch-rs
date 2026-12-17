@@ -7,10 +7,10 @@ TO-DO/FIX :
  4. Windows Support (Least Priority)
  5. MacOS support   (Least Priority)
  6. Custom Zodium Project Integrations ? (if ever needed)
- 7. Animated GIF support (GIFs currently show their first frame)
 
 Done :
  - Nerd Font icons on ghostty / wezterm / kitty regardless of the active font (nerd_fonts = "auto")
  - Multiple GPU entries for some AMD GPUs (devices shared between drivers are deduplicated)
  - Cleaner CPU names
  - Colors module
+ - Animated GIFs play in Kitty and Ghostty (the terminal loops them; zfetch exits immediately)
