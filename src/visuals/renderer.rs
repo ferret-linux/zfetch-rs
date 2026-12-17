@@ -55,6 +55,25 @@ fn skip_ansi_sequence(bytes: &[u8], esc: usize) -> usize {
     }
 }
 
+// Remove SGR (color/style) sequences, keeping the text and any other escapes
+pub fn strip_sgr(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(off) = memchr(0x1b, &bytes[pos..]) {
+        let esc = pos + off;
+        out.push_str(&text[pos..esc]);
+        let end = skip_ansi_sequence(bytes, esc);
+        let is_sgr = bytes.get(esc + 1) == Some(&b'[') && bytes[end - 1] == b'm';
+        if !is_sgr {
+            out.push_str(&text[esc..end]);
+        }
+        pos = end;
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
 // Display width of a string, ignoring ANSI escape sequences, counting wide characters as 2
 pub fn visible_len(text: &str) -> usize {
     let bytes = text.as_bytes();
@@ -272,6 +291,14 @@ pub fn draw_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_sgr_keeps_text_and_other_escapes() {
+        assert_eq!(strip_sgr("\x1b[38;2;1;2;3mab\x1b[0m c"), "ab c");
+        assert_eq!(strip_sgr("x\x1b[2Ay"), "x\x1b[2Ay");
+        assert_eq!(strip_sgr("plain"), "plain");
+        assert_eq!(strip_sgr("é\x1b[1m→\x1b[m"), "é→");
+    }
 
     #[test]
     fn widths() {

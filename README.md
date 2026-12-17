@@ -21,6 +21,13 @@ Why use zfetch ?
 | `--print-config` | Print the default, fully commented config file |
 | `-v, --version` | Print the version |
 
+### Environment
+
+| Variable | Effect |
+|----------|--------|
+| `NO_COLOR` | Any non-empty value disables colors ([no-color.org](https://no-color.org)) |
+| `ZFETCH_TIMINGS=1` | Print how long each module took, and when it finished, to stderr |
+
 ## Configuration
 
 Configure through the editor (`zfetch -c`) or by hand in `~/.config/zfetch/config.toml`

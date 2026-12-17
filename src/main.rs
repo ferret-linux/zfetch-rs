@@ -95,9 +95,13 @@ fn main() {
     };
     let art = modules::ascii::select_art(config.custom_art.as_deref(), &os_art, modules::core::os_release());
 
-    let output = dostuff::timed("render", || {
+    let mut output = dostuff::timed("render", || {
         visuals::renderer::draw_layout(&art.wide, &art.narrow, &sections, art.small.as_deref(), art_right)
     });
+    // https://no-color.org: any non-empty NO_COLOR disables colors
+    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        output = visuals::renderer::strip_sgr(&output);
+    }
     let mut out = std::io::stdout().lock();
     // A closed pipe (e.g. `zfetch | head`) is not an error worth reporting
     let _ = out.write_all(output.as_bytes()).and_then(|_| out.flush());
