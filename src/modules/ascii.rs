@@ -104,6 +104,36 @@ const LOGOS: &[Logo] = &[
     },
     Logo { ids: &["void"], full: art!("distros/full/void.txt"), small: Some(art!("distros/small/void-small.txt")) },
     Logo {
+        ids: &["manjaro", "manjaro-arm"],
+        full: art!("distros/full/manjaro.txt"),
+        small: Some(art!("distros/small/manjaro-small.txt")),
+    },
+    Logo {
+        ids: &["endeavouros", "endeavour"],
+        full: art!("distros/full/endeavour.txt"),
+        small: Some(art!("distros/small/endeavour-small.txt")),
+    },
+    Logo {
+        ids: &["pop", "pop_os", "popos"],
+        full: art!("distros/full/pop.txt"),
+        small: Some(art!("distros/small/pop-small.txt")),
+    },
+    Logo {
+        ids: &["zorin", "zorinos"],
+        full: art!("distros/full/zorin.txt"),
+        small: Some(art!("distros/small/zorin-small.txt")),
+    },
+    Logo {
+        ids: &["rocky", "rockylinux"],
+        full: art!("distros/full/rocky.txt"),
+        small: Some(art!("distros/small/rocky-small.txt")),
+    },
+    Logo {
+        ids: &["alpine"],
+        full: art!("distros/full/alpine.txt"),
+        small: Some(art!("distros/small/alpine-small.txt")),
+    },
+    Logo {
         ids: &["opensuse", "opensuse-tumbleweed", "opensuse-leap", "opensuse-slowroll", "opensuse-microos", "suse"],
         full: art!("distros/full/opensuse.txt"),
         small: Some(art!("distros/small/opensuse-small.txt")),
@@ -181,11 +211,18 @@ mod tests {
     #[test]
     fn detection() {
         assert_eq!(detect_logo(&os("omarchy", &["arch"])).unwrap().ids[0], "omarchy");
-        assert_eq!(detect_logo(&os("endeavouros", &["arch"])).unwrap().ids[0], "arch");
+        assert_eq!(detect_logo(&os("endeavouros", &["arch"])).unwrap().ids[0], "endeavouros");
+        assert_eq!(detect_logo(&os("manjaro", &["arch"])).unwrap().ids[0], "manjaro");
+        // Derivatives without their own art fall back to the parent's
+        assert_eq!(detect_logo(&os("garuda", &["arch"])).unwrap().ids[0], "arch");
+        assert_eq!(detect_logo(&os("rocky", &["rhel", "centos", "fedora"])).unwrap().ids[0], "rocky");
         assert_eq!(detect_logo(&os("rhel", &["fedora"])).unwrap().ids[0], "rhel");
-        assert_eq!(detect_logo(&os("pop", &["ubuntu", "debian"])).unwrap().ids[0], "ubuntu");
+        assert_eq!(detect_logo(&os("pop", &["ubuntu", "debian"])).unwrap().ids[0], "pop");
+        assert_eq!(detect_logo(&os("zorin", &["ubuntu", "debian"])).unwrap().ids[0], "zorin");
+        assert_eq!(detect_logo(&os("kubuntu", &["ubuntu", "debian"])).unwrap().ids[0], "ubuntu");
         assert_eq!(detect_logo(&os("opensuse-tumbleweed", &["opensuse", "suse"])).unwrap().ids[0], "opensuse");
-        assert!(detect_logo(&os("alpine", &[])).is_none());
+        assert_eq!(detect_logo(&os("alpine", &[])).unwrap().ids[0], "alpine");
+        assert!(detect_logo(&os("someos", &[])).is_none());
     }
 
     #[test]
