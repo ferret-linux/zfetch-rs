@@ -1,4 +1,4 @@
-//zfetch by Zodium Project
+// zfetch by Zodium Project
 
 mod cache;
 mod configloader;
@@ -9,37 +9,37 @@ mod prettyconfig;
 mod themes;
 mod visuals;
 
-use clap::{Parser,ArgAction};
-use configloader::OsArtSetting;
+use std::io::Write;
+use std::path::PathBuf;
 
-// cmd line args, *claps*
+use clap::{ArgAction, Parser};
+use configloader::{ArtPosition, OsArtSetting};
+
+/// A beautiful, fast system info fetcher
 #[derive(Parser)]
-#[command(name = "zfetch",
-          about = "A beautiful system info fetcher",
-          version,
-          disable_version_flag = true)]
+#[command(name = "zfetch", version, disable_version_flag = true)]
 struct Args {
-    // Display OS-specific art. Optionally specify OS name (example: --os arch)
-    #[arg(short = 'o', long = "os", num_args = 0..=1, default_missing_value = "", value_name = "")]
+    /// Show distro art: auto-detect, or force a specific one (e.g. --os arch)
+    #[arg(short = 'o', long = "os", num_args = 0..=1, default_missing_value = "auto", value_name = "DISTRO")]
     os_art: Option<String>,
 
-    // Force refresh of cached values (OS name and GPU)
+    /// Re-detect cached values (CPU, GPU, OS install date, shell/font info)
     #[arg(short = 'r', long = "refresh")]
     refresh: bool,
 
-    // Display image instead of ASCII art (uses Kitty graphics protocol)
-    #[arg(short = 'i', long = "image", num_args = 0..=1, default_missing_value = "", value_name = "")]
+    /// Show an image instead of ASCII art (Kitty graphics protocol); optional path
+    #[arg(short = 'i', long = "image", num_args = 0..=1, default_missing_value = "", value_name = "PATH")]
     image: Option<String>,
 
-    // Launch TUI configuration editor
+    /// Open the interactive config editor
     #[arg(short = 'c', long = "config")]
     config: bool,
 
-    // Update config file to latest version (preserves user settings)
-    #[arg(short = 'u', long = "update")]
-    update: bool,
+    /// Print the default, fully commented config file
+    #[arg(long = "print-config")]
+    print_config: bool,
 
-    // Prints Installed Version
+    /// Print version
     #[arg(short = 'v', long = "version", action = ArgAction::Version)]
     version: Option<bool>,
 }
@@ -47,136 +47,58 @@ struct Args {
 fn main() {
     let args = Args::parse();
 
-    // Launch TUI config editor if --config/-c was passed
+    if args.print_config {
+        print!("{}", configloader::DEFAULT_CONFIG);
+        return;
+    }
+
     if args.config {
         if let Err(e) = prettyconfig::run() {
-            eprintln!("Error running config editor: {}", e);
+            eprintln!("zfetch: config editor failed: {e}");
             std::process::exit(1);
         }
         return;
     }
 
-    // Update config file if --update/-u was passed
-    if args.update {
-        configloader::migrate_config();
-        return;
-    }
+    cache::set_force_refresh(args.refresh);
 
-    // Set cache refresh flag if --refresh/-r was passed
-    if args.refresh {
-        cache::set_force_refresh(true);
-    }
-
-    // Load config first and initialize colors/styles before spawning threads
     let config = configloader::load_config();
-    visuals::colorcontrol::init_colors(config.colors.clone());
-    visuals::renderer::init_box_styles(config.box_style, config.border_line_style);
+    visuals::colorcontrol::set_colors(config.colors);
+    visuals::renderer::set_box_styles(config.box_style, config.border_line_style);
+    helpers::set_nerd_font_override(config.nerd_fonts);
 
-    // Set nerd font override from config
-    helpers::set_nerd_font_override(match config.nerd_fonts {
-        configloader::NerdFontSetting::Auto => 0,
-        configloader::NerdFontSetting::ForceOn => 1,
-        configloader::NerdFontSetting::ForceOff => 2,
-    });
-
-    // Load all sections based on config
     let (core, hardware, userspace) = dostuff::load_sections(&config);
+    cache::flush();
 
-    // Extract OS name before filtering (needed for OS art detection)
-    let os_name: String = core
-        .lines
-        .iter()
-        .find(|(k, _)| k == "OS")
-        .map(|(_, v)| v.clone())
-        .unwrap_or_default();
-
-    // Filter out empty sections
     let sections: Vec<_> = [core, hardware, userspace]
         .into_iter()
         .filter(|s| !s.lines.is_empty())
         .collect();
 
-    // Load ASCII art synchronously - just reading static data
-    let wide_logo = modules::ascii::get_wide_logo_lines();
-    let narrow_logo = modules::ascii::get_narrow_logo_lines();
+    let art_right = config.art_position == ArtPosition::Right;
 
-    // Check if image mode is requested (CLI arg or config) AND terminal supports it
-    let use_image = args.image.is_some() || config.image;
-
-    if use_image {
-        // Determine image path:
-        // 1. CLI arg with explicit path takes highest priority
-        // 2. CLI arg empty (-i/--image) uses config.image_path if set, else embedded default
-        // 3. Config image=true uses config.image_path if set, else embedded default
-        let image_path: Option<std::path::PathBuf> = if let Some(ref image_arg) = args.image {
-            if image_arg.is_empty() {
-                // CLI flag without path - use config image_path if available
-                config.image_path.as_ref().map(std::path::PathBuf::from)
-            } else if image_arg.starts_with("~/") {
-                // CLI flag with explicit path (expand ~)
-                Some(if let Some(home) = std::env::var_os("HOME") {
-                    std::path::PathBuf::from(home).join(&image_arg[2..])
-                } else {
-                    std::path::PathBuf::from(image_arg)
-                })
-            } else {
-                // CLI flag with explicit path
-                Some(std::path::PathBuf::from(image_arg))
-            }
-        } else {
-            // Config image=true, use config image_path if set
-            config.image_path.as_ref().map(std::path::PathBuf::from)
+    let image_arg = args.image.as_deref();
+    if image_arg.is_some() || config.image {
+        // An explicit CLI path wins; otherwise the configured path; otherwise the built-in image
+        let image_path: Option<PathBuf> = match image_arg {
+            Some(p) if !p.is_empty() => Some(configloader::expand_home_path(p)),
+            _ => config.image_path.clone(),
         };
-
-        // Draw image layout (imagerender handles all the logic)
-        visuals::imagerender::draw_image_layout(&sections, image_path.as_deref(), matches!(config.art_position, configloader::ArtPosition::Right));
-    } else {
-        // Standard ASCII art mode
-        // Check for custom art first (overrides everything else)
-        let (wide, narrow, small) = if let Some(ref custom_path) = config.custom_art {
-            if let Some(custom_art) = modules::ascii::get_custom_art_lines(custom_path) {
-                (custom_art.clone(), custom_art, None)
-            } else {
-                // Custom art file not found, fall back to default
-                (wide_logo.clone(), narrow_logo.clone(), None)
-            }
-        } else {
-            // Determine OS art setting: CLI args override config
-            let os_art_setting = if let Some(ref os_override) = args.os_art {
-                if os_override.is_empty() {
-                    OsArtSetting::Auto
-                } else {
-                    OsArtSetting::Specific(os_override.clone())
-                }
-            } else {
-                config.os_art.clone()
-            };
-
-            // Apply OS art setting
-            match os_art_setting {
-                OsArtSetting::Disabled => (wide_logo, narrow_logo, None),
-                OsArtSetting::Auto => {
-                    if let Some(os_logo) = modules::ascii::get_os_logo_lines(&os_name) {
-                        let small_logo = modules::ascii::get_os_logo_lines_small(&os_name);
-                        (os_logo.clone(), os_logo, small_logo)
-                    } else {
-                        (wide_logo, narrow_logo, None)
-                    }
-                }
-                OsArtSetting::Specific(ref specific_os) => {
-                    if let Some(os_logo) = modules::ascii::get_os_logo_lines(specific_os) {
-                        let small_logo = modules::ascii::get_os_logo_lines_small(specific_os);
-                        (os_logo.clone(), os_logo, small_logo)
-                    } else {
-                        (wide_logo, narrow_logo, None)
-                    }
-                }
-            }
-        };
-
-        print!(
-            "{}",
-            visuals::renderer::draw_layout(&wide, &narrow, &sections, small.as_deref(), matches!(config.art_position, configloader::ArtPosition::Right))
-        );
+        if modules::image::terminal_supports_kitty_graphics() {
+            visuals::imagerender::draw_image_layout(&sections, image_path.as_deref(), art_right);
+            return;
+        }
+        eprintln!("zfetch: this terminal does not support the Kitty graphics protocol, showing ASCII art");
     }
+
+    let os_art = match args.os_art {
+        Some(name) => name.parse().unwrap_or(OsArtSetting::Auto),
+        None => config.os_art.clone(),
+    };
+    let art = modules::ascii::select_art(config.custom_art.as_deref(), &os_art, modules::core::os_release());
+
+    let output = visuals::renderer::draw_layout(&art.wide, &art.narrow, &sections, art.small.as_deref(), art_right);
+    let mut out = std::io::stdout().lock();
+    // A closed pipe (e.g. `zfetch | head`) is not an error worth reporting
+    let _ = out.write_all(output.as_bytes()).and_then(|_| out.flush());
 }
