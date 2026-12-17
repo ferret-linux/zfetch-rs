@@ -42,16 +42,32 @@ pub fn theme_name(preset: ThemePreset) -> &'static str {
     }
 }
 
+fn theme_index(current: ThemePreset) -> usize {
+    THEME_PRESETS.iter().position(|&t| t == current).unwrap_or(0)
+}
+
 // Get next theme in cycle
 pub fn next_theme(current: ThemePreset) -> ThemePreset {
-    let idx =
-        THEME_PRESETS.iter().position(|&t| std::mem::discriminant(&t) == std::mem::discriminant(&current)).unwrap_or(0);
-    THEME_PRESETS[(idx + 1) % THEME_PRESETS.len()]
+    THEME_PRESETS[(theme_index(current) + 1) % THEME_PRESETS.len()]
 }
 
 // Get previous theme in cycle
 pub fn prev_theme(current: ThemePreset) -> ThemePreset {
-    let idx =
-        THEME_PRESETS.iter().position(|&t| std::mem::discriminant(&t) == std::mem::discriminant(&current)).unwrap_or(0);
-    THEME_PRESETS[(idx + THEME_PRESETS.len() - 1) % THEME_PRESETS.len()]
+    THEME_PRESETS[(theme_index(current) + THEME_PRESETS.len() - 1) % THEME_PRESETS.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_cycle_wraps_both_ways() {
+        let mut t = ThemePreset::Default;
+        for _ in 0..THEME_PRESETS.len() {
+            t = next_theme(t);
+        }
+        assert!(t == ThemePreset::Default);
+        assert!(prev_theme(ThemePreset::Default) == ThemePreset::OneDark);
+        assert!(next_theme(prev_theme(ThemePreset::Nord)) == ThemePreset::Nord);
+    }
 }
