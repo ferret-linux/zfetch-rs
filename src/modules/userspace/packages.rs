@@ -1,354 +1,329 @@
+// Installed package counts for every package manager present on the system.
+// Managers are counted in parallel; all counting is done by reading their databases
+// directly, except nix closures, which are computed once and cached per profile generation.
 
-use std::env;
 use std::fs;
-use std::path::Path;
-use std::process::Command;
-use memchr::{memchr_iter, memmem};
-use crate::helpers::get_cached_is_nerd_font;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-// Count RPM packages by querying rpmdb.sqlite directly via dlopen'd libsqlite3.
-// This avoids spawning `rpm -qa` which takes ~600ms on systems with many packages.
-// Uses the Sigmd5 table which naturally excludes gpg-pubkey virtual packages.
-fn count_rpm_sqlite(db_path: &str) -> Option<usize> {
+use memchr::memmem;
+
+use crate::cache;
+use crate::helpers::command_output;
+
+type Counter = fn() -> Option<usize>;
+
+// (nerd icon, plain label, marker path that must exist, counter)
+fn managers() -> Vec<(&'static str, &'static str, PathBuf, Counter)> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    vec![
+        ("󰮯", "pacman", PathBuf::from("/etc/pacman.conf"), pacman),
+        ("󰕈", "dpkg", PathBuf::from("/var/lib/dpkg/status"), dpkg),
+        ("", "rpm", PathBuf::from("/usr/lib/sysimage/rpm"), rpm),
+        ("", "rpm", PathBuf::from("/var/lib/rpm"), rpm_legacy_path),
+        ("", "xbps", PathBuf::from("/var/db/xbps"), xbps),
+        ("", "portage", PathBuf::from("/var/db/pkg"), portage),
+        ("", "apk", PathBuf::from("/lib/apk/db/installed"), apk),
+        ("", "eopkg", PathBuf::from("/var/lib/eopkg/package"), eopkg),
+        ("", "slackpkg", PathBuf::from("/var/lib/pkgtools/packages"), slackware),
+        ("", "opkg", PathBuf::from("/usr/lib/opkg/info"), opkg),
+        ("󱄅", "nix-system", PathBuf::from("/run/current-system/sw"), nix_system),
+        ("󱄅", "nix-user", home.join(".nix-profile"), nix_user),
+        ("", "flatpak", PathBuf::from("/"), flatpak),
+        ("", "snap", PathBuf::from("/snap"), snap),
+        ("", "brew", PathBuf::from("/"), brew),
+        ("󱑢", "appimage", home.join("Applications"), appimages),
+    ]
+}
+
+pub fn packages() -> Option<String> {
+    let managers: Vec<_> = managers().into_iter().filter(|(_, _, marker, _)| marker.exists()).collect();
+
+    let counts: Vec<Option<usize>> = std::thread::scope(|s| {
+        let handles: Vec<_> = managers.iter().map(|(_, _, _, count)| s.spawn(*count)).collect();
+        handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+    });
+
+    let parts: Vec<String> = managers
+        .iter()
+        .zip(counts)
+        .filter_map(|((nerd, label, _, _), count)| {
+            let count = count.filter(|&c| c > 0)?;
+            let plain = format!("({label})");
+            Some(format!("{} {count}", if crate::helpers::nerd_fonts() { nerd.to_string() } else { plain }))
+        })
+        .collect();
+
+    (!parts.is_empty()).then(|| parts.join(" | "))
+}
+
+fn count_dirs(path: impl AsRef<Path>) -> Option<usize> {
+    Some(fs::read_dir(path).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).count())
+}
+
+fn count_files_with_suffix(path: impl AsRef<Path>, suffix: &[u8]) -> Option<usize> {
+    Some(
+        fs::read_dir(path)
+            .ok()?
+            .flatten()
+            .filter(|e| e.file_name().as_encoded_bytes().ends_with(suffix))
+            .count(),
+    )
+}
+
+// ---- system package managers ----
+
+// pacman's local DB location, honouring DBPath / RootDir in pacman.conf
+fn pacman_db_path(conf: &str) -> PathBuf {
+    let mut db_path = None;
+    let mut root_dir = None;
+    for line in conf.lines() {
+        let line = line.trim();
+        if let Some((k, v)) = line.split_once('=') {
+            match k.trim() {
+                "DBPath" => db_path = Some(v.trim().to_string()),
+                "RootDir" => root_dir = Some(v.trim().to_string()),
+                _ => {}
+            }
+        }
+    }
+    match (db_path, root_dir) {
+        (Some(db), _) => Path::new(&db).join("local"),
+        (None, Some(root)) => Path::new(&root).join("var/lib/pacman/local"),
+        (None, None) => PathBuf::from("/var/lib/pacman/local"),
+    }
+}
+
+fn pacman() -> Option<usize> {
+    let conf = fs::read_to_string("/etc/pacman.conf").unwrap_or_default();
+    count_dirs(pacman_db_path(&conf))
+}
+
+// Every installed package (including held and pending-removal ones) has "Status: <want> ok installed"
+fn dpkg_count(status: &[u8]) -> usize {
+    memmem::find_iter(status, b" ok installed\n").count()
+}
+
+fn dpkg() -> Option<usize> {
+    Some(dpkg_count(&fs::read("/var/lib/dpkg/status").ok()?))
+}
+
+// Count rows of rpmdb.sqlite's Packages table via the system libsqlite3 (always present on rpm
+// systems), loaded at runtime so zfetch doesn't link against it.
+fn count_rpm_sqlite(db_path: &Path) -> Option<usize> {
+    use std::ffi::CString;
     use std::os::raw::{c_char, c_int, c_void};
 
     const SQLITE_OK: c_int = 0;
     const SQLITE_ROW: c_int = 100;
-    const SQLITE_OPEN_READONLY: c_int = 0x00000001;
+    const SQLITE_OPEN_READONLY: c_int = 0x1;
 
-    // dlopen libsqlite3 - always present on RPM systems since rpm depends on it
-    let lib_name = b"libsqlite3.so.0\0";
-    let lib = unsafe { libc::dlopen(lib_name.as_ptr() as *const c_char, libc::RTLD_LAZY) };
+    type OpenV2 = unsafe extern "C" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
+    type PrepareV2 = unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut *mut c_void, *mut *const c_char) -> c_int;
+    type Step = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type ColumnInt64 = unsafe extern "C" fn(*mut c_void, c_int) -> i64;
+    type Finalize = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type Close = unsafe extern "C" fn(*mut c_void) -> c_int;
+
+    struct Lib(*mut c_void);
+    impl Drop for Lib {
+        fn drop(&mut self) {
+            unsafe { libc::dlclose(self.0) };
+        }
+    }
+
+    let lib = unsafe { libc::dlopen(c"libsqlite3.so.0".as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
     if lib.is_null() {
         return None;
     }
-
-    // Load the 6 function pointers we need
-    macro_rules! load_sym {
-        ($lib:expr, $name:literal) => {{
-            let sym = unsafe { libc::dlsym($lib, concat!($name, "\0").as_ptr() as *const c_char) };
-            if sym.is_null() {
-                unsafe { libc::dlclose($lib); }
-                return None;
-            }
-            sym
-        }};
-    }
-
-    let open_v2 = load_sym!(lib, "sqlite3_open_v2");
-    let prepare_v2 = load_sym!(lib, "sqlite3_prepare_v2");
-    let step = load_sym!(lib, "sqlite3_step");
-    let column_int = load_sym!(lib, "sqlite3_column_int");
-    let finalize = load_sym!(lib, "sqlite3_finalize");
-    let close = load_sym!(lib, "sqlite3_close");
-
-    type OpenV2Fn = unsafe extern "C" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
-    type PrepareV2Fn = unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut *mut c_void, *mut *const c_char) -> c_int;
-    type StepFn = unsafe extern "C" fn(*mut c_void) -> c_int;
-    type ColumnIntFn = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
-    type FinalizeFn = unsafe extern "C" fn(*mut c_void) -> c_int;
-    type CloseFn = unsafe extern "C" fn(*mut c_void) -> c_int;
-
-    let sqlite3_open_v2: OpenV2Fn = unsafe { std::mem::transmute(open_v2) };
-    let sqlite3_prepare_v2: PrepareV2Fn = unsafe { std::mem::transmute(prepare_v2) };
-    let sqlite3_step: StepFn = unsafe { std::mem::transmute(step) };
-    let sqlite3_column_int: ColumnIntFn = unsafe { std::mem::transmute(column_int) };
-    let sqlite3_finalize: FinalizeFn = unsafe { std::mem::transmute(finalize) };
-    let sqlite3_close: CloseFn = unsafe { std::mem::transmute(close) };
-
-    // Build null-terminated path
-    let mut path_buf = db_path.as_bytes().to_vec();
-    path_buf.push(0);
-
-    let mut db: *mut c_void = std::ptr::null_mut();
-    let rc = unsafe { sqlite3_open_v2(path_buf.as_ptr() as *const c_char, &mut db, SQLITE_OPEN_READONLY, std::ptr::null()) };
-    if rc != SQLITE_OK {
-        unsafe { libc::dlclose(lib); }
-        return None;
-    }
-
-    let sql = b"SELECT count(*) FROM Sigmd5\0";
-    let mut stmt: *mut c_void = std::ptr::null_mut();
-    let rc = unsafe { sqlite3_prepare_v2(db, sql.as_ptr() as *const c_char, -1, &mut stmt, std::ptr::null_mut()) };
-    if rc != SQLITE_OK {
-        unsafe { sqlite3_close(db); libc::dlclose(lib); }
-        return None;
-    }
-
-    let count = if unsafe { sqlite3_step(stmt) } == SQLITE_ROW {
-        Some(unsafe { sqlite3_column_int(stmt, 0) } as usize)
-    } else {
-        None
+    let lib = Lib(lib);
+    let sym = |name: &std::ffi::CStr| {
+        let p = unsafe { libc::dlsym(lib.0, name.as_ptr()) };
+        (!p.is_null()).then_some(p)
     };
 
+    // SAFETY: the symbols come from libsqlite3 and have these C signatures
+    let (open, prepare, step, column, finalize, close) = unsafe {
+        (
+            std::mem::transmute::<*mut c_void, OpenV2>(sym(c"sqlite3_open_v2")?),
+            std::mem::transmute::<*mut c_void, PrepareV2>(sym(c"sqlite3_prepare_v2")?),
+            std::mem::transmute::<*mut c_void, Step>(sym(c"sqlite3_step")?),
+            std::mem::transmute::<*mut c_void, ColumnInt64>(sym(c"sqlite3_column_int64")?),
+            std::mem::transmute::<*mut c_void, Finalize>(sym(c"sqlite3_finalize")?),
+            std::mem::transmute::<*mut c_void, Close>(sym(c"sqlite3_close")?),
+        )
+    };
+
+    let path = CString::new(db_path.as_os_str().as_encoded_bytes()).ok()?;
+    let mut db = std::ptr::null_mut();
     unsafe {
-        sqlite3_finalize(stmt);
-        sqlite3_close(db);
-        libc::dlclose(lib);
+        if open(path.as_ptr(), &mut db, SQLITE_OPEN_READONLY, std::ptr::null()) != SQLITE_OK {
+            close(db);
+            return None;
+        }
+        // Sigmd5 has one row per real package (gpg-pubkey pseudo-packages have no payload digest)
+        let sql = c"SELECT count(*) FROM Sigmd5";
+        let mut stmt = std::ptr::null_mut();
+        if prepare(db, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) != SQLITE_OK {
+            close(db);
+            return None;
+        }
+        let count = (step(stmt) == SQLITE_ROW).then(|| column(stmt, 0).max(0) as usize);
+        finalize(stmt);
+        close(db);
+        count
     }
-
-    count
 }
 
-// Get the total number of installed packages.
-
-// Recursively count .AppImage files under a directory
-fn count_appimages(dir: &Path) -> usize {
-    let Ok(entries) = fs::read_dir(dir) else { return 0 };
-    let mut count = 0;
-    for entry in entries.flatten() {
-        let ft = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(_) => continue,
-        };
-        if ft.is_dir() {
-            count += count_appimages(&entry.path());
-        } else if ft.is_file() && entry.file_name().as_encoded_bytes().ends_with(b".AppImage") {
-            count += 1;
-        }
-    }
-    count
+fn rpm() -> Option<usize> {
+    count_rpm_sqlite(Path::new("/usr/lib/sysimage/rpm/rpmdb.sqlite"))
 }
 
-// Resolve pacman's package DB directory from /etc/pacman.conf (DBPath or RootDir),
-// falling back to the default /var/lib/pacman/local if neither is set or the file is absent.
-fn get_pacman_db_path() -> String {
-    if let Ok(content) = fs::read_to_string("/etc/pacman.conf") {
-        let mut db_path: Option<String> = None;
-        let mut root_dir: Option<String> = None;
-
-        for line in content.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("DBPath") {
-                if let Some(value) = rest.trim_start().strip_prefix('=') {
-                    db_path = Some(value.trim().to_string());
-                }
-            } else if let Some(rest) = line.strip_prefix("RootDir") {
-                if let Some(value) = rest.trim_start().strip_prefix('=') {
-                    root_dir = Some(value.trim().to_string());
-                }
-            }
-        }
-
-        if let Some(mut path) = db_path {
-            if !path.ends_with('/') {
-                path.push('/');
-            }
-            path.push_str("local");
-            return path;
-        }
-
-        if let Some(mut root) = root_dir {
-            if !root.ends_with('/') {
-                root.push('/');
-            }
-            root.push_str("var/lib/pacman/local");
-            return root;
-        }
+fn rpm_legacy_path() -> Option<usize> {
+    // Only when the modern location doesn't exist (otherwise it's the same DB twice)
+    if Path::new("/usr/lib/sysimage/rpm").exists() {
+        return None;
     }
-
-    "/var/lib/pacman/local".to_string()
+    count_rpm_sqlite(Path::new("/var/lib/rpm/rpmdb.sqlite")).or_else(|| {
+        // Old Berkeley DB format: only rpm itself can read it
+        let out = command_output("rpm", &["-qa"], Duration::from_secs(3))?;
+        Some(memchr::memchr_iter(b'\n', &out).count())
+    })
 }
 
-// Get the total number of installed packages.
-// Supports fedora (rpm), arch & hopefully supports debian , solus , artix , nixOS , void , gentoo , alpine
-pub fn packages() -> String {
-    let mut counts: Vec<String> = Vec::with_capacity(11);
-    let nerd = get_cached_is_nerd_font();
+fn xbps() -> Option<usize> {
+    let pkgdb = fs::read_dir("/var/db/xbps")
+        .ok()?
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("pkgdb-") && e.file_name().to_string_lossy().ends_with(".plist"))?;
+    let content = fs::read(pkgdb.path()).ok()?;
+    Some(memmem::find_iter(&content, b"<string>installed</string>").count())
+}
 
-    // Pacman - count directories in DBPath/local, resolved from pacman.conf (falls back to /var/lib/pacman/local)
-    {
-        let pacman_db = get_pacman_db_path();
-        if let Ok(entries) = fs::read_dir(&pacman_db) {
-            let count = entries.filter_map(|e| e.ok()).filter(|e| e.file_type().map_or(false, |ft| ft.is_dir())).count();
-            if count > 0 {
-                let icon = if nerd { "󰮯" } else { "(pacman)" };
-                counts.push(format!("{} {}", icon, count));
-            }
+// /var/db/pkg/<category>/<package>-<version>/
+fn portage() -> Option<usize> {
+    Some(
+        fs::read_dir("/var/db/pkg")
+            .ok()?
+            .flatten()
+            .filter(|c| c.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|c| count_dirs(c.path()))
+            .sum(),
+    )
+}
+
+fn apk() -> Option<usize> {
+    let db = fs::read("/lib/apk/db/installed").ok()?;
+    Some(db.split(|&b| b == b'\n').filter(|l| l.starts_with(b"P:")).count())
+}
+
+fn eopkg() -> Option<usize> {
+    count_dirs("/var/lib/eopkg/package")
+}
+
+fn slackware() -> Option<usize> {
+    Some(fs::read_dir("/var/lib/pkgtools/packages").ok()?.count())
+}
+
+fn opkg() -> Option<usize> {
+    count_files_with_suffix("/usr/lib/opkg/info", b".control")
+}
+
+// ---- nix ----
+
+fn canonical(path: &Path) -> Option<String> {
+    Some(fs::canonicalize(path).ok()?.to_string_lossy().into_owned())
+}
+
+// Number of store paths in a closure; cached per profile generation (its store path)
+fn nix_closure(profile: &Path, key: &str) -> Option<usize> {
+    let target = canonical(profile)?;
+    let value = cache::get_or_compute(key, &target, || {
+        let out = command_output("nix-store", &["--query", "--requisites", &target], Duration::from_secs(5))?;
+        Some(memchr::memchr_iter(b'\n', &out).count().to_string())
+    })?;
+    value.parse().ok()
+}
+
+fn nix_system() -> Option<usize> {
+    nix_closure(Path::new("/run/current-system/sw"), "nix:system")
+}
+
+fn nix_user() -> Option<usize> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let profile = home.join(".nix-profile");
+    // `nix profile` manifests list the installed elements directly
+    if let Ok(manifest) = fs::read(profile.join("manifest.json")) {
+        return Some(memmem::find_iter(&manifest, b"\"storePaths\"").count());
+    }
+    nix_closure(&profile, "nix:user")
+}
+
+// ---- user-level package sources ----
+
+fn flatpak() -> Option<usize> {
+    let mut apps = std::collections::HashSet::new();
+    let mut dirs = vec![PathBuf::from("/var/lib/flatpak/app")];
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(PathBuf::from(home).join(".local/share/flatpak/app"));
+    }
+    for dir in dirs {
+        if let Ok(entries) = fs::read_dir(dir) {
+            apps.extend(entries.flatten().map(|e| e.file_name()));
         }
     }
+    Some(apps.len())
+}
 
-    // dpkg (Debian/Ubuntu) - count occurrences of status line using SIMD-accelerated search
-    if let Ok(content) = fs::read("/var/lib/dpkg/status") {
-        const NEEDLE: &[u8] = b"\nStatus: install ok installed\n";
-        let count = memmem::find_iter(&content, NEEDLE).count();
-        if count > 0 {
-            let icon = if nerd { "󰕈" } else { "(dpkg)" };
-            counts.push(format!("{} {}", icon, count));
-        }
-    }
+fn snap() -> Option<usize> {
+    Some(
+        fs::read_dir("/snap")
+            .ok()?
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name() != "bin")
+            .count(),
+    )
+}
 
-    // RPM - query rpmdb.sqlite directly via dlopen'd libsqlite3 (avoids spawning rpm -qa which is ~600ms)
-    // Sigmd5 table naturally excludes gpg-pubkey virtual packages
-    {
-        let rpm_db_path = [
-            "/usr/lib/sysimage/rpm/rpmdb.sqlite",
-            "/var/lib/rpm/rpmdb.sqlite",
-        ]
-        .iter()
-        .find(|p| Path::new(p).exists());
+fn brew() -> Option<usize> {
+    let cellar = std::env::var_os("HOMEBREW_CELLAR").map(PathBuf::from).into_iter().chain([
+        PathBuf::from("/home/linuxbrew/.linuxbrew/Cellar"),
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".linuxbrew/Cellar"),
+    ]);
+    cellar.into_iter().find_map(count_dirs)
+}
 
-        if let Some(&db_path) = rpm_db_path {
-            let count = count_rpm_sqlite(db_path).unwrap_or_else(|| {
-                // Fallback to rpm -qa if sqlite query fails
-                Command::new("rpm")
-                    .arg("-qa")
-                    .output()
-                    .ok()
-                    .map(|output| memchr_iter(b'\n', &output.stdout).count())
-                    .unwrap_or(0)
-            });
-            if count > 0 {
-                let icon = if nerd { "" } else { "(rpm)" };
-                counts.push(format!("{} {}", icon, count));
-            }
-        } else if Path::new("/var/lib/rpm/Packages").exists() {
-            // Legacy BDB format - must use rpm command
-            if let Ok(output) = Command::new("rpm").arg("-qa").output() {
-                let count = memchr_iter(b'\n', &output.stdout).count();
-                if count > 0 {
-                    let icon = if nerd { "" } else { "(rpm)" };
-                    counts.push(format!("{} {}", icon, count));
-                }
-            }
-        }
-    }
-
-    // Flatpak - count installed applications from both system and user installs
-    {
-        use std::collections::HashSet;
-        let mut seen = HashSet::new();
-        let mut count = 0;
-        let dirs = [
-            Some("/var/lib/flatpak/app".to_string()),
-            env::var("HOME").ok().map(|h| format!("{}/.local/share/flatpak/app", h)),
-        ];
-        for dir in dirs.iter().flatten() {
-            if let Ok(entries) = fs::read_dir(dir) {
-                for e in entries.flatten() {
-                    if seen.insert(e.file_name()) {
-                        count += 1;
-                    }
-                }
-            }
-        }
-        if count > 0 {
-            let icon = if nerd { "" } else { "(flatpak)" };
-            counts.push(format!("{} {}", icon, count));
-        }
-    }
-
-    // Nix - count packages in user profile
-    if let Ok(home) = env::var("HOME") {
-        let nix_profile = format!("{}/.nix-profile/manifest.nix", home);
-        if Path::new(&nix_profile).exists() {
-            // Count packages via nix-env -q
-            if let Ok(output) = Command::new("nix-env").arg("-q").output() {
-                // Count non-empty lines using SIMD-accelerated memchr
-                let stdout = &output.stdout;
-                let newline_count = memchr_iter(b'\n', stdout).count();
-                // If output ends with newline, count equals lines; otherwise add 1 for last line
-                let count = if stdout.last() == Some(&b'\n') || stdout.is_empty() {
-                    newline_count
-                } else {
-                    newline_count + 1
-                };
-                if count > 0 {
-                    let icon = if nerd { "󱄅" } else { "(nix)" };
-                    counts.push(format!("{} {}", icon, count));
-                }
-            }
-        }
-    }
-
-    // XBPS (Void Linux) - find pkgdb-*.plist file and count "installed" entries within it
-    if let Ok(entries) = fs::read_dir("/var/db/xbps") {
-        if let Some(pkgdb) = entries.filter_map(|e| e.ok())
-            .find(|e| e.file_type().map_or(false, |ft| ft.is_file())
-                && e.file_name().as_encoded_bytes().starts_with(b"pkgdb-"))
-        {
-            if let Ok(content) = fs::read(pkgdb.path()) {
-                let needle = b"<string>installed</string>";
-                let count = memmem::find_iter(&content, needle).count();
-                if count > 0 {
-                    let icon = if nerd { "" } else { "(xbps)" };
-                    counts.push(format!("{} {}", icon, count));
-                }
-            }
-        }
-    }
-
-    // Portage (Gentoo) - count package directories in /var/db/pkg/
-    // Structure is /var/db/pkg/<category>/<package>-<version>/
-    if let Ok(categories) = fs::read_dir("/var/db/pkg") {
-        let count: usize = categories
-            .filter_map(|cat| cat.ok())
-            .filter(|cat| cat.file_type().map_or(false, |ft| ft.is_dir()))
-            .filter_map(|cat| fs::read_dir(cat.path()).ok())
-            .map(|pkgs| {
-                pkgs.filter_map(|p| p.ok())
-                    .filter(|p| p.file_type().map_or(false, |ft| ft.is_dir()))
-                    .count()
+// .AppImage files in ~/Applications (two levels deep)
+fn appimages() -> Option<usize> {
+    fn walk(dir: &Path, depth: u8) -> usize {
+        let Ok(entries) = fs::read_dir(dir) else { return 0 };
+        entries
+            .flatten()
+            .map(|e| match e.file_type() {
+                Ok(t) if t.is_dir() && depth > 0 => walk(&e.path(), depth - 1),
+                Ok(_) if e.file_name().as_encoded_bytes().to_ascii_lowercase().ends_with(b".appimage") => 1,
+                _ => 0,
             })
-            .sum();
-        if count > 0 {
-            let icon = if nerd { "" } else { "(portage)" };
-            counts.push(format!("{} {}", icon, count));
-        }
+            .sum()
     }
-    
-    // apk (Alpine)
-    if Path::new("/lib/apk/db/installed").exists() {
-        if let Ok(content) = fs::read("/lib/apk/db/installed") {
-            let count = content.split(|&b| b == b'\n')
-                .filter(|line| line.starts_with(b"P:"))
-                .count();
-            if count > 0 {
-                let icon = if nerd { "" } else { "(apk)" };
-                counts.push(format!("{} {}", icon, count));
-            }
-        }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(walk(&home.join("Applications"), 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dpkg_status_counting() {
+        let status = b"Package: a\nStatus: install ok installed\n\nPackage: b\nStatus: hold ok installed\n\nPackage: c\nStatus: deinstall ok config-files\n\nPackage: d\nStatus: install ok half-installed\n";
+        assert_eq!(dpkg_count(status), 2);
     }
 
-    // eopkg (Solus)
-    if let Ok(entries) = fs::read_dir("/var/lib/eopkg/package") {
-        let count = entries.filter_map(|e| e.ok()).filter(|e| e.file_type().map_or(false, |ft| ft.is_dir())).count();
-        if count > 0 {
-            let icon = if nerd { "" } else { "(eopkg)" };
-            counts.push(format!("{} {}", icon, count));
-        }
-    }
-
-    // AppImage - recursively count .AppImage files in ~/Applications
-    if let Ok(home) = env::var("HOME") {
-        let appimage_dir = format!("{}/Applications", home);
-        let count = count_appimages(Path::new(&appimage_dir));
-        if count > 0 {
-            let icon = if nerd { "󱑢" } else { "(appimage)" };
-            counts.push(format!("{} {}", icon, count));
-        }
-    }
-
-    // Homebrew - count directories in Cellar via $HOMEBREW_CELLAR env var
-    if let Ok(cellar) = env::var("HOMEBREW_CELLAR") {
-        if let Ok(entries) = fs::read_dir(&cellar) {
-            let count = entries
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().map_or(false, |ft| ft.is_dir()))
-                .count();
-            if count > 0 {
-                let icon = if nerd { "" } else { "(brew)" };
-                counts.push(format!("{} {}", icon, count));
-            }
-        }
-    }
-
-    if counts.is_empty() {
-        "unknown".to_string()
-    } else {
-        counts.join(" | ")
+    #[test]
+    fn pacman_conf() {
+        assert_eq!(pacman_db_path("[options]\n#DBPath = /x\n"), PathBuf::from("/var/lib/pacman/local"));
+        assert_eq!(pacman_db_path("DBPath = /custom/db/\n"), PathBuf::from("/custom/db/local"));
+        assert_eq!(pacman_db_path("RootDir = /mnt\n"), PathBuf::from("/mnt/var/lib/pacman/local"));
     }
 }
