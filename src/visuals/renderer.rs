@@ -86,22 +86,38 @@ pub fn visible_len(text: &str) -> usize {
     width + text[pos..].width()
 }
 
-// Cut plain text to at most `max` columns, ending in "…" when shortened
+// Cut text to at most `max` columns, ending in "…" when shortened. Escape sequences are kept
+// (they take no columns); if any were present, a reset follows the cut so no color leaks.
 pub fn truncate_to_width(text: &str, max: usize) -> String {
-    if text.width() <= max {
+    if visible_len(text) <= max {
         return text.to_string();
     }
+    let bytes = text.as_bytes();
     let mut out = String::new();
-    let mut w = 0;
-    for c in text.chars() {
-        let cw = c.width().unwrap_or(0);
-        if w + cw + 1 > max {
-            break;
+    let (mut w, mut pos, mut styled) = (0, 0, false);
+    'outer: while pos < text.len() {
+        if bytes[pos] == 0x1b {
+            let end = skip_ansi_sequence(bytes, pos);
+            out.push_str(&text[pos..end]);
+            styled = true;
+            pos = end;
+            continue;
         }
-        out.push(c);
-        w += cw;
+        let next = memchr(0x1b, &bytes[pos..]).map_or(text.len(), |o| pos + o);
+        for c in text[pos..next].chars() {
+            let cw = c.width().unwrap_or(0);
+            if w + cw + 1 > max {
+                break 'outer;
+            }
+            out.push(c);
+            w += cw;
+        }
+        pos = next;
     }
     out.push('…');
+    if styled {
+        out.push_str("\x1b[0m");
+    }
     out
 }
 
@@ -210,8 +226,7 @@ fn build_sections_fitted(sections: &[Section], target_width: Option<usize>, max_
                     format!("{}: ", color_key(k))
                 };
                 let room = inner_w.saturating_sub(visible_len(&key_part));
-                let value =
-                    if visible_len(v) > room && !v.contains('\x1b') { truncate_to_width(v, room) } else { v.clone() };
+                let value = if visible_len(v) > room { truncate_to_width(v, room) } else { v.clone() };
                 format!("{key_part}{}", color_value(&value))
             })
             .collect();
@@ -307,6 +322,10 @@ mod tests {
         assert_eq!(visible_len("日本"), 4);
         assert_eq!(truncate_to_width("abcdef", 4), "abc…");
         assert_eq!(truncate_to_width("abc", 4), "abc");
+        // Escapes take no room and are kept; a reset closes the cut
+        assert_eq!(truncate_to_width("\x1b[31m●\x1b[0m \x1b[32m●\x1b[0m", 2), "\x1b[31m●\x1b[0m…\x1b[0m");
+        assert_eq!(visible_len(&truncate_to_width("\x1b[1mabcdef\x1b[0m", 4)), 4);
+        assert_eq!(truncate_to_width("\x1b[1mab\x1b[0m", 4), "\x1b[1mab\x1b[0m");
     }
 
     #[test]
